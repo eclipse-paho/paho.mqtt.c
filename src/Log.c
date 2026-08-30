@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2024 IBM Corp.
+ * Copyright (c) 2009, 2026 IBM Corp.
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -281,8 +281,9 @@ static traceEntry* Log_pretrace(void)
 		trace_queue = new_trace_queue;
 		trace_queue_size = trace_settings.max_trace_entries;
 
-		if (start_index > trace_settings.max_trace_entries + 1 ||
-				next_index > trace_settings.max_trace_entries + 1)
+		/* valid indexes are 0 to max_trace_entries - 1 */
+		if (start_index >= trace_settings.max_trace_entries ||
+				next_index >= trace_settings.max_trace_entries)
 		{
 			start_index = -1;
 			next_index = 0;
