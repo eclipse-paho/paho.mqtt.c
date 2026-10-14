@@ -143,6 +143,11 @@ int MQTTProtocol_connect(const char* address, Clients* aClient, int unixsock, in
 
 	FUNC_ENTRY;
 	aClient->good = 1;
+	/* don't reuse a proxy set up for a previous connection */
+	aClient->net.http_proxy = NULL;
+#if defined(OPENSSL)
+	aClient->net.https_proxy = NULL;
+#endif
 
 	if (!unixsock)
 	{

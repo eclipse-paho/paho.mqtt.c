@@ -18,9 +18,12 @@
 #define MQTTCLIENTOPTIONS_H
 
 #include "MQTTClient.h"
+#include "Clients.h"
 
 int MQTTClientOptions_copyALPN(const unsigned char* protos, unsigned int protos_len, unsigned char** copy);
 int MQTTClientOptions_copySSL(const MQTTClient_SSLOptions* src, MQTTClient_SSLOptions** dest);
 void MQTTClientOptions_freeSSL(MQTTClient_SSLOptions* opts);
+void MQTTClientOptions_freeProxies(Clients* client);
+int MQTTClientOptions_setProxies(Clients* client, const char* httpProxy, const char* httpsProxy);
 
 #endif

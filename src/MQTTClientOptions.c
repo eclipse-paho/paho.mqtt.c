@@ -197,3 +197,60 @@ exit:
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
+
+
+/**
+ * Free the HTTP and HTTPS proxy options of a client.
+ * The proxy chosen for a connection is reset too, as it may point into the options.
+ * @param client the client
+ */
+void MQTTClientOptions_freeProxies(Clients* client)
+{
+	FUNC_ENTRY;
+	client->net.http_proxy = NULL;
+#if defined(OPENSSL)
+	client->net.https_proxy = NULL;
+#endif
+	if (client->httpProxy)
+	{
+		free(client->httpProxy);
+		client->httpProxy = NULL;
+	}
+	if (client->httpsProxy)
+	{
+		free(client->httpsProxy);
+		client->httpsProxy = NULL;
+	}
+	FUNC_EXIT;
+}
+
+
+/**
+ * Replace the HTTP and HTTPS proxy options of a client with copies of the given ones.
+ * @param client the client
+ * @param httpProxy the HTTP proxy, may be NULL
+ * @param httpsProxy the HTTPS proxy, may be NULL
+ * @return MQTTCLIENT_SUCCESS or PAHO_MEMORY_ERROR, in which case the options are unchanged
+ */
+int MQTTClientOptions_setProxies(Clients* client, const char* httpProxy, const char* httpsProxy)
+{
+	const char* http = NULL;
+	const char* https = NULL;
+	int rc = MQTTCLIENT_SUCCESS;
+
+	FUNC_ENTRY;
+	if ((rc = MQTTClientOptions_strdup(httpProxy, &http)) != MQTTCLIENT_SUCCESS)
+		goto exit;
+	if ((rc = MQTTClientOptions_strdup(httpsProxy, &https)) != MQTTCLIENT_SUCCESS)
+	{
+		free((void*)http);
+		goto exit;
+	}
+
+	MQTTClientOptions_freeProxies(client);
+	client->httpProxy = (char*)http;
+	client->httpsProxy = (char*)https;
+exit:
+	FUNC_EXIT_RC(rc);
+	return rc;
+}
