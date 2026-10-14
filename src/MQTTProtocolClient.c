@@ -1061,10 +1061,7 @@ void MQTTProtocol_freeClient(Clients* client)
 		free((void*)client->username);
 	if (client->password)
 		free((void*)client->password);
-	if (client->httpProxy)
-		free(client->httpProxy);
-	if (client->httpsProxy)
-		free(client->httpsProxy);
+	MQTTClientOptions_freeProxies(client);
 	if (client->net.http_proxy_auth)
 		free(client->net.http_proxy_auth);
 #if defined(OPENSSL)
