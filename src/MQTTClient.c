@@ -1601,13 +1601,10 @@ static MQTTResponse MQTTClient_connectURI(MQTTClient handle, MQTTClient_connectO
 	{
 		m->c->net.httpHeaders = options->httpHeaders;
 	}
-	if (options->struct_version >= 8)
-	{
-		if (options->httpProxy)
-			m->c->httpProxy = MQTTStrdup(options->httpProxy);
-		if (options->httpsProxy)
-			m->c->httpsProxy = MQTTStrdup(options->httpsProxy);
-	}
+	if ((rc.reasonCode = MQTTClientOptions_setProxies(m->c,
+			(options->struct_version >= 8) ? options->httpProxy : NULL,
+			(options->struct_version >= 8) ? options->httpsProxy : NULL)) != MQTTCLIENT_SUCCESS)
+		goto exit;
 
 	if (m->c->will)
 	{
