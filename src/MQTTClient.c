@@ -629,6 +629,9 @@ void MQTTClient_destroy(MQTTClient* handle)
 	{
 		SOCKET saved_socket = m->c->net.socket;
 		char* saved_clientid = MQTTStrdup(m->c->clientID);
+
+		/* close the socket and free any SSL resources if still connected */
+		MQTTClient_closeSession(m->c, MQTTREASONCODE_SUCCESS, NULL, 0);
 #if !defined(NO_PERSISTENCE)
 		MQTTPersistence_close(m->c);
 #endif
