@@ -519,7 +519,7 @@ struct proxy_connect_args
 static void* proxy_connect_runner(void* context)
 {
 	struct proxy_connect_args* args = (struct proxy_connect_args*)context;
-	int rc = Proxy_connect(args->net, 0, "localhost:1883");
+	int rc = Proxy_connect(args->net, 0, "localhost:1883", 1883);
 
 	pthread_mutex_lock(&args->mutex);
 	args->rc = rc;
