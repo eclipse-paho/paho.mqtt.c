@@ -3657,3 +3657,32 @@ if(PAHO_BUILD_STATIC)
 		COMMAND "test_malformed_packets-static" "--test_no" "4"
 	)
 endif()
+
+# Packets which the client does not expect from a server. The test is built for
+# MQTTAsync with TEST_ASYNC, as a program of its own, as the MQTTClient and
+# MQTTAsync libraries can't be linked into one.
+foreach(SUFFIX -static "")
+	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+		add_executable(test_sync_unexpected_packets${SUFFIX} test_unexpected_packets.c)
+		target_link_libraries(test_sync_unexpected_packets${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+
+		add_executable(test_async_unexpected_packets${SUFFIX} test_unexpected_packets.c)
+		target_link_libraries(test_async_unexpected_packets${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+		target_compile_definitions(test_async_unexpected_packets${SUFFIX} PRIVATE TEST_ASYNC)
+
+		foreach(API sync async)
+			add_test(
+				NAME test_${API}_unexpected_packets-1-auth-freed${SUFFIX}
+				COMMAND "test_${API}_unexpected_packets${SUFFIX}" "--test_no" "1"
+			)
+		endforeach()
+		add_test(
+			NAME test_async_unexpected_packets-2-pingreq-not-freed${SUFFIX}
+			COMMAND "test_async_unexpected_packets${SUFFIX}" "--test_no" "2"
+		)
+		add_test(
+			NAME test_sync_unexpected_packets-3-auth-freed-by-receive${SUFFIX}
+			COMMAND "test_sync_unexpected_packets${SUFFIX}" "--test_no" "3"
+		)
+	endif()
+endforeach()
