@@ -81,6 +81,7 @@ extern ClientStates* bstate; /* defined in MQTTAsync.c */
 
 extern enum MQTTAsync_threadStates sendThread_state;
 extern enum MQTTAsync_threadStates receiveThread_state;
+extern mutex_type thread_id_mutex;
 extern thread_id_type sendThread_id,
                receiveThread_id;
 
@@ -1912,7 +1913,9 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 	Thread_set_name("MQTTAsync_send");
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	sendThread_state = RUNNING;
+	MQTTAsync_lock_mutex(thread_id_mutex);
 	sendThread_id = Paho_thread_getid();
+	MQTTAsync_unlock_mutex(thread_id_mutex);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 	while (!MQTTAsync_tostop)
 	{
@@ -1938,7 +1941,9 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 	sendThread_state = STOPPING;
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	sendThread_state = STOPPED;
+	MQTTAsync_lock_mutex(thread_id_mutex);
 	sendThread_id = 0;
+	MQTTAsync_unlock_mutex(thread_id_mutex);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 
 #if defined(OPENSSL)
@@ -2152,7 +2157,9 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 	Thread_set_name("MQTTAsync_rcv");
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	receiveThread_state = RUNNING;
+	MQTTAsync_lock_mutex(thread_id_mutex);
 	receiveThread_id = Paho_thread_getid();
+	MQTTAsync_unlock_mutex(thread_id_mutex);
 	while (!MQTTAsync_tostop)
 	{
 		int rc = SOCKET_ERROR;
@@ -2459,7 +2466,9 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 		}
 	}
 	receiveThread_state = STOPPED;
+	MQTTAsync_lock_mutex(thread_id_mutex);
 	receiveThread_id = 0;
+	MQTTAsync_unlock_mutex(thread_id_mutex);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 	if (sendThread_state != STOPPED)
 		Thread_signal_evt(send_evt);
