@@ -136,6 +136,7 @@ void MQTTAsync_init_rand(void)
 
 #if defined(_WIN32)
 mutex_type mqttasync_mutex = NULL;
+mutex_type thread_id_mutex = NULL;
 mutex_type socket_mutex = NULL;
 mutex_type mqttcommand_mutex = NULL;
 evt_type send_evt = NULL;
@@ -155,6 +156,12 @@ int MQTTAsync_init(void)
 		if (rc != 0)
 		{
 			printf("mqttasync_mutex error %d\n", rc);
+			goto exit;
+		}
+        thread_id_mutex = Paho_thread_create_mutex(&rc);
+		if (rc != 0)
+		{
+			printf("thread_id_mutex error %d\n", rc);
 			goto exit;
 		}
         mqttcommand_mutex = Paho_thread_create_mutex(&rc);
@@ -220,6 +227,8 @@ void MQTTAsync_cleanup(void)
 		Paho_thread_destroy_mutex(socket_mutex);
 	if (mqttasync_mutex)
 		Paho_thread_destroy_mutex(mqttasync_mutex);
+	if (thread_id_mutex)
+		Paho_thread_destroy_mutex(thread_id_mutex);
 }
 
 #if defined(PAHO_MQTT_STATIC)
@@ -262,6 +271,9 @@ BOOL APIENTRY DllMain(HANDLE hModule,
 static pthread_mutex_t mqttasync_mutex_store = PTHREAD_MUTEX_INITIALIZER;
 mutex_type mqttasync_mutex = &mqttasync_mutex_store;
 
+static pthread_mutex_t thread_id_mutex_store = PTHREAD_MUTEX_INITIALIZER;
+mutex_type thread_id_mutex = &thread_id_mutex_store;
+
 static pthread_mutex_t socket_mutex_store = PTHREAD_MUTEX_INITIALIZER;
 mutex_type socket_mutex = &socket_mutex_store;
 
@@ -284,6 +296,8 @@ int MQTTAsync_init(void)
 #endif
 	if ((rc = pthread_mutex_init(mqttasync_mutex, &attr)) != 0)
 		printf("MQTTAsync: error %d initializing async_mutex\n", rc);
+	else if ((rc = pthread_mutex_init(thread_id_mutex, &attr)) != 0)
+		printf("MQTTAsync: error %d initializing thread_id_mutex\n", rc);
 	else if ((rc = pthread_mutex_init(mqttcommand_mutex, &attr)) != 0)
 		printf("MQTTAsync: error %d initializing command_mutex\n", rc);
 	else if ((rc = pthread_mutex_init(socket_mutex, &attr)) != 0)
@@ -632,12 +646,13 @@ exit:
 }
 
 
+int MQTTAsync_inCallback(void);
+
 int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 {
 	MQTTAsyncs* m = handle;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsync_queuedCommand* conn;
-	thread_id_type thread_id = 0;
 	int locked = 0;
 	int MQTTVersion = MQTTVERSION_DEFAULT;
 
@@ -745,8 +760,7 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	/* Hold the async mutex while the client's connect data is replaced, so that it can't be changed
 	 * by another call to connect, or while the send and receive threads are using it (#1539).
 	 * Don't lock it if we are being called from a callback, as it's held already. */
-	thread_id = Paho_thread_getid();
-	if (thread_id != sendThread_id && thread_id != receiveThread_id)
+	if (!MQTTAsync_inCallback())
 	{
 		MQTTAsync_lock_mutex(mqttasync_mutex);
 		locked = 1;
@@ -1046,7 +1060,14 @@ exit:
 int MQTTAsync_inCallback()
 {
 	thread_id_type thread_id = Paho_thread_getid();
-	return thread_id == sendThread_id || thread_id == receiveThread_id;
+	int rc;
+
+	/* thread_id_mutex guards only the two thread ids and is never held while taking another lock,
+	 * so it can be taken here, before the caller decides whether to take mqttasync_mutex (#1725) */
+	MQTTAsync_lock_mutex(thread_id_mutex);
+	rc = thread_id == sendThread_id || thread_id == receiveThread_id;
+	MQTTAsync_unlock_mutex(thread_id_mutex);
+	return rc;
 }
 
 
