@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs, Allan Stockdill-Mander - initial implementation
  *    Ian Craggs - fix for bug #409702
@@ -782,24 +789,23 @@ int SSLSocket_connect(SSL* ssl, SOCKET sock, const char* hostname, int verify, i
 	{
 		int error;
 		error = SSLSocket_error("SSL_connect", ssl, sock, rc, cb, u);
-		if (error == SSL_FATAL)
-			rc = error;
-		else
+		switch (error)
 		{
-			switch (error)
-			{
-			case SSL_ERROR_WANT_READ:
-				rc = TCPSOCKET_INTERRUPTED;
-				Socket_clearPendingWrite(sock);
-				break;
-			case SSL_ERROR_WANT_WRITE:
-				rc = TCPSOCKET_INTERRUPTED;
-				Socket_addPendingWrite(sock);
-				break;
-			default:
-				Socket_clearPendingWrite(sock);
-				break;
-			}
+		case SSL_ERROR_WANT_READ:
+			rc = TCPSOCKET_INTERRUPTED;
+			Socket_clearPendingWrite(sock);
+			break;
+		case SSL_ERROR_WANT_WRITE:
+			/* wait for the socket to become writeable, then SSL_connect is called again */
+			rc = TCPSOCKET_INTERRUPTED;
+			Socket_addPendingWrite(sock);
+			break;
+		default:
+			/* any other error ends the handshake: report it as a failure now, rather than
+			 * leaving the connect to fail when connectTimeout expires - issue #1627 */
+			rc = SSL_FATAL;
+			Socket_clearPendingWrite(sock);
+			break;
 		}
 	}
 	else
@@ -1049,6 +1055,8 @@ int SSLSocket_putdatas(SSL* ssl, SOCKET socket, char* buf0, size_t buf0len, Pack
 #if defined(USE_SELECT)
 			FD_SET(socket, &(mod_s.pending_wset));
 #endif
+			/* wake up any poll or select in progress, so it waits for this socket to be writeable */
+			Socket_interrupt();
 			rc = TCPSOCKET_INTERRUPTED;
 		}
 		else

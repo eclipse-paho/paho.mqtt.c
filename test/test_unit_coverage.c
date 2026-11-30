@@ -24,7 +24,7 @@
 /**
  * @file
  * White-box unit tests for internal modules that don't need a live broker
- * connection: Base64, Tree, Proxy (parsing only), MQTTProperties and utf-8.
+ * connection: Base64, Tree, Proxy (parsing only), MQTTProperties, utf-8 and Log.
  * These call internal functions directly (not the public MQTTClient/MQTTAsync
  * API), targeting error/edge paths that the broker-driven integration tests
  * don't reach.
@@ -50,6 +50,8 @@
 #include "MQTTProperties.h"
 #include "MQTTPacket.h"
 #include "utf-8.h"
+#include "WebSocket.h"
+#include "Log.h"
 #include "Heap.h" /* redefines malloc/free as mymalloc/myfree, matching how Proxy.c allocates */
 
 /* internal functions with external linkage that aren't declared in the public headers */
@@ -521,6 +523,139 @@ static void test_proxy_connect_fragmented(void)
 /* utf-8 */
 /* ---------------------------------------------------------------------- */
 
+#if !defined(_WIN32)
+
+/* ---------------------------------------------------------------------- */
+/* WebSocket_upgrade with the HTTP 101 response split across reads */
+/* ---------------------------------------------------------------------- */
+
+/** The key/accept pair from RFC 6455 section 1.3, so the expected value is
+ * fixed by the specification rather than recomputed with the code under test. */
+#define WS_TEST_KEY "dGhlIHNhbXBsZSBub25jZQ=="
+#define WS_TEST_RESPONSE \
+	"HTTP/1.1 101 Switching Protocols\r\n" \
+	"Upgrade: websocket\r\n" \
+	"Connection: Upgrade\r\n" \
+	"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n" \
+	"\r\n"
+
+struct ws_writer_args
+{
+	int fd;
+	size_t chunk;	/**< bytes per write */
+};
+
+/** Trickles the response out so that WebSocket_upgrade cannot see it all at
+ * once, however often it is called. */
+static void* ws_writer(void* context)
+{
+	struct ws_writer_args* args = (struct ws_writer_args*)context;
+	static const char response[] = WS_TEST_RESPONSE;
+	size_t i;
+
+	for (i = 0; i < sizeof(response) - 1; i += args->chunk)
+	{
+		size_t n = sizeof(response) - 1 - i;
+
+		if (n > args->chunk)
+			n = args->chunk;
+		if (write(args->fd, &response[i], n) != (ssize_t)n)
+			break;
+		usleep(2000);
+	}
+	return NULL;
+}
+
+/** One pass of the fragmented upgrade, with the response delivered @p chunk
+ * bytes at a time.  Returns the result of the upgrade. */
+static int run_ws_upgrade(size_t chunk)
+{
+	int fds[2];
+	networkHandles net;
+	struct ws_writer_args args;
+	pthread_t writer;
+	int rc = SOCKET_ERROR;
+	int i;
+
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return SOCKET_ERROR;
+	if (fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK) != 0)
+	{
+		close(fds[0]);
+		close(fds[1]);
+		return SOCKET_ERROR;
+	}
+
+	Socket_outInitialize();
+	SocketBuffer_initialize();
+
+	memset(&net, '\0', sizeof(net));
+	net.socket = fds[0];
+	/* freed by WebSocket_upgrade on success, so it must come from the same
+	 * allocator the library frees with */
+	net.websocket_key = malloc(sizeof(WS_TEST_KEY));
+	if (net.websocket_key == NULL)
+	{
+		close(fds[0]);
+		close(fds[1]);
+		return SOCKET_ERROR;
+	}
+	strcpy(net.websocket_key, WS_TEST_KEY);
+
+	args.fd = fds[1];
+	args.chunk = chunk;
+	if (pthread_create(&writer, NULL, ws_writer, &args) != 0)
+	{
+		free(net.websocket_key);
+		close(fds[0]);
+		close(fds[1]);
+		return SOCKET_ERROR;
+	}
+
+	/* TCPSOCKET_INTERRUPTED means "not all here yet, call again" - which is
+	 * exactly the path that has to survive the response being fragmented. */
+	for (i = 0; i < 2000; ++i)
+	{
+		rc = WebSocket_upgrade(&net);
+		if (rc != TCPSOCKET_INTERRUPTED)
+			break;
+		usleep(1000);
+	}
+
+	pthread_join(writer, NULL);
+	WebSocket_terminate();
+	if (net.websocket_key)
+		free(net.websocket_key);
+	close(fds[0]);
+	close(fds[1]);
+	return rc;
+}
+
+static void test_websocket_upgrade_fragmented(void)
+{
+	/* 1 byte per write is the worst case; the others cross the boundary of
+	 * the 12-byte status line the code reads first */
+	const size_t chunks[] = { 1, 2, 4, 8, 13, 64 };
+	size_t i;
+
+	for (i = 0; i < sizeof(chunks) / sizeof(chunks[0]); ++i)
+	{
+		char name[96];
+		int rc = run_ws_upgrade(chunks[i]);
+
+		sprintf(name, "WebSocket_upgrade completes with %d bytes per write",
+				(int)chunks[i]);
+		TEST_EXPECT(name, rc == 1);
+	}
+}
+
+#endif /* !_WIN32 */
+
+
+/* ---------------------------------------------------------------------- */
+/* utf-8 */
+/* ---------------------------------------------------------------------- */
+
 static void test_utf8(void)
 {
 	/* 1-byte ASCII */
@@ -773,6 +908,59 @@ static void test_mqtt_properties(void)
 }
 
 
+/* ---------------------------------------------------------------------- */
+/* Log trace queue */
+/* ---------------------------------------------------------------------- */
+
+static unsigned int trace_entries_seen = 0u;
+
+static void count_trace_entry(enum LOG_LEVELS level, const char* message)
+{
+	(void)level;
+	(void)message;
+	++trace_entries_seen;
+}
+
+
+/* The trace queue is a ring buffer of trace_settings.max_trace_entries entries,
+ * so the valid indexes are 0 to max_trace_entries - 1. An application can change
+ * that setting at any time. Log_pretrace() then reallocates the queue, and it
+ * must bring the stored ring indexes back into range when the queue shrinks.
+ * This test shrinks the queue to exactly the current write index, which is the
+ * smallest index the bounds check has to reject. */
+static void test_log_trace_queue_shrink(void)
+{
+	const int saved_max = trace_settings.max_trace_entries;
+	const enum LOG_LEVELS saved_level = trace_settings.trace_level;
+	int i;
+
+	Log_terminate();
+	trace_settings.max_trace_entries = 10;
+	Log_initialize(NULL);
+	trace_settings.trace_level = TRACE_MAXIMUM;
+	Log_setTraceCallback(count_trace_entry);
+
+	/* Use 5 of the 10 slots. The write index is now 5 and has not wrapped. */
+	for (i = 0; i < 5; ++i)
+		Log(TRACE_MAXIMUM, -1, "entry %d before the resize", i);
+
+	/* Shrink the queue to 5 entries. Slot 5 no longer exists. */
+	trace_settings.max_trace_entries = 5;
+
+	/* The write index must return to a valid slot, and stay in range. */
+	for (i = 0; i < 20; ++i)
+		Log(TRACE_MAXIMUM, -1, "entry %d after the resize", i);
+
+	TEST_EXPECT("every trace entry reaches the trace callback across a queue resize",
+			trace_entries_seen == 25u);
+
+	Log_setTraceCallback(NULL);
+	Log_terminate();
+	trace_settings.max_trace_entries = saved_max;
+	trace_settings.trace_level = saved_level;
+}
+
+
 int main(int argc, char** argv)
 {
 	(void)argc;
@@ -792,6 +980,10 @@ int main(int argc, char** argv)
 	test_proxy();
 	test_utf8();
 	test_mqtt_properties();
+#if !defined(_WIN32)
+	test_websocket_upgrade_fragmented();
+#endif
+	test_log_trace_queue_shrink();
 #if !defined(_WIN32)
 	/* last: on failure this one stops the process, see the comment there */
 	test_proxy_connect_fragmented();

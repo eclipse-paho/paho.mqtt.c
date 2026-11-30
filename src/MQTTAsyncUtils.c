@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
  *    Sven Gambel - add generic proxy support
@@ -51,6 +58,7 @@ static MQTTAsync_queuedCommand* MQTTAsync_restoreCommand(char* buffer, int bufle
 #endif
 static void MQTTAsync_startConnectRetry(MQTTAsyncs* m);
 static void MQTTAsync_checkDisconnect(MQTTAsync handle, MQTTAsync_command* command);
+static void MQTTAsync_failDisconnect(MQTTAsync handle, MQTTAsync_command* command, char* message);
 static void MQTTProtocol_checkPendingWrites(void);
 static void MQTTAsync_freeCommand1(MQTTAsync_queuedCommand *command);
 static void MQTTAsync_freeCommand(MQTTAsync_queuedCommand *command);
@@ -846,7 +854,7 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 		if (command->client->c->persistence)
 		{
 			if (command->command.type == PUBLISH &&
-				command->client->createOptions && command->client->createOptions->struct_version >= 2 &&
+				command->client->createOptions && command->client->createOptions->struct_version >= 3 &&
 				command->client->createOptions->persistQoS0 == 0 && command->command.details.pub.qos == 0)
 				; /* don't persist QoS0 if that create option is set to 0 */
 			else
@@ -998,6 +1006,49 @@ void MQTTAsync_checkDisconnect(MQTTAsync handle, MQTTAsync_command* command)
 			(*(command->onSuccess5))(command->context, &data);
 		}
 	}
+	FUNC_EXIT;
+}
+
+
+/**
+ * Call the failure callback of an application's disconnect which can't complete normally, because
+ * the connection was closed by something else, such as a network error (#1541)
+ * @param handle the client
+ * @param command the disconnect command
+ * @param message the reason, can be NULL
+ */
+static void MQTTAsync_failDisconnect(MQTTAsync handle, MQTTAsync_command* command, char* message)
+{
+	MQTTAsyncs* m = handle;
+
+	FUNC_ENTRY;
+	if (command->type != DISCONNECT || command->details.dis.internal)
+		goto exit;
+	if (command->onFailure)
+	{
+		MQTTAsync_failureData data;
+
+		data.token = 0;
+		data.code = MQTTASYNC_DISCONNECTED;
+		data.message = message;
+		Log(TRACE_MIN, -1, "Calling disconnect failure for client %s", m->c->clientID);
+		(*(command->onFailure))(command->context, &data);
+	}
+	else if (command->onFailure5)
+	{
+		MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
+
+		data.code = MQTTASYNC_DISCONNECTED;
+		data.message = message;
+		Log(TRACE_MIN, -1, "Calling disconnect failure for client %s", m->c->clientID);
+		(*(command->onFailure5))(command->context, &data);
+	}
+	/* Null out callback pointers so they aren't called again */
+	command->onSuccess = NULL;
+	command->onFailure = NULL;
+	command->onSuccess5 = NULL;
+	command->onFailure5 = NULL;
+exit:
 	FUNC_EXIT;
 }
 
@@ -1458,9 +1509,6 @@ static int MQTTAsync_processCommand(void)
 			goto exit;
 		}
 
-		/* Initialize the mask */
-		memset(p->mask, 0, sizeof(p->mask));
-
 		p->payload = command->command.details.pub.payload;
 		p->payloadlen = command->command.details.pub.payloadlen;
 		p->topic = command->command.details.pub.destinationName;
@@ -1514,13 +1562,27 @@ static int MQTTAsync_processCommand(void)
 				command->client->pending_write = &command->command;
 			}
 		}
+		else if (rc == SOCKET_ERROR)
+		{
+			/* The message has been stored for retry, which owns the topic and payload now. The
+			 * command is freed below on a socket error, so it mustn't free them too: the stored
+			 * message would be corrupted when resent, and they would be freed twice (#1310, #1592) */
+			command->command.details.pub.payload = NULL;
+			command->command.details.pub.destinationName = NULL;
+		}
 		free(p); /* should this be done if the write isn't complete? */
 	}
 	else if (command->command.type == DISCONNECT)
 	{
 		if (command->client->c->connect_state != NOT_IN_PROGRESS || command->client->c->connected != 0)
 		{
-			if (command->client->c->connect_state != NOT_IN_PROGRESS)
+			if (command->client->c->connect_state == DISCONNECTING)
+			{
+				/* an earlier disconnect is still waiting for inflight messages: this one, such as
+				 * the internal disconnect after a socket error, replaces it, so it won't complete */
+				MQTTAsync_failDisconnect(command->client, &command->client->disconnect, NULL);
+			}
+			else if (command->client->c->connect_state != NOT_IN_PROGRESS)
 			{
 				if (command->client->connect.onFailure)
 				{
@@ -1552,6 +1614,8 @@ static int MQTTAsync_processCommand(void)
 			command->client->c->connect_state = DISCONNECTING;
 			MQTTAsync_checkDisconnect(command->client, &command->command);
 		}
+		else /* the connection was lost after the disconnect was requested */
+			MQTTAsync_failDisconnect(command->client, &command->command, NULL);
 	}
 
 	if (command->command.type == CONNECT && rc != SOCKET_ERROR && rc != MQTTASYNC_PERSISTENCE_ERROR)
@@ -1643,6 +1707,7 @@ exit:
 static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect)
 {
 	int was_connected = m->c->connected;
+	int disconnecting = (m->c->connect_state == DISCONNECTING);
 	int more_to_try = 0;
 	int connectionLost_called = 0;
 	enum MQTTReasonCodes reasonCode = MQTTREASONCODE_SUCCESS;
@@ -1651,7 +1716,9 @@ static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect
 	if (rc > 0) /* MQTT 5 reason codes are always positive */
 		reasonCode = rc;
 
-	more_to_try = MQTTAsync_checkConn(&m->connect, m, was_connected);
+	/* if the application is disconnecting, don't try to connect to the next server */
+	if (!disconnecting)
+		more_to_try = MQTTAsync_checkConn(&m->connect, m, was_connected);
 	if (more_to_try)
 	{
 		MQTTAsync_queuedCommand* conn;
@@ -1724,6 +1791,8 @@ static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect
 			m->connect.onFailure5 = NULL;
 			m->connect.onSuccess5 = NULL;
 		}
+		if (disconnecting) /* the application's disconnect can't complete now */
+			MQTTAsync_failDisconnect(m, &m->disconnect, message);
 		if (connectionLost_called == 0 && m->cl && was_connected)
 		{
 			Log(TRACE_MIN, -1, "Calling connectionLost for client %s", m->c->clientID);
@@ -1756,8 +1825,9 @@ static void MQTTAsync_checkTimeouts(void)
 		if (m->c->connect_state == DISCONNECTING)
 			MQTTAsync_checkDisconnect(m, &m->disconnect);
 
-		/* check connect timeout */
-		if (m->c->connect_state != NOT_IN_PROGRESS && MQTTTime_elapsed(m->connect.start_time) > (ELAPSED_TIME_TYPE)(m->connectTimeout * 1000))
+		/* check connect timeout: not when disconnecting, which has its own timeout (#1541) */
+		if (m->c->connect_state != NOT_IN_PROGRESS && m->c->connect_state != DISCONNECTING &&
+				MQTTTime_elapsed(m->connect.start_time) > (ELAPSED_TIME_TYPE)(m->connectTimeout * 1000))
 		{
 			nextOrClose(m, MQTTASYNC_FAILURE, "TCP connect timeout", 0);
 			continue;
@@ -1834,6 +1904,21 @@ exit:
 }
 
 
+/**
+ * Read MQTTAsync_tostop, which MQTTAsync_connect and MQTTAsync_stop write holding
+ * mqttasync_mutex, from a thread that does not hold it.
+ */
+static int MQTTAsync_stopRequested(void)
+{
+	int rc;
+
+	MQTTAsync_lock_mutex(mqttasync_mutex);
+	rc = MQTTAsync_tostop;
+	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	return rc;
+}
+
+
 thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 {
 	int timeout = 10; /* first time in we have a small timeout.  Gets things started more quickly */
@@ -1844,7 +1929,7 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 	sendThread_state = RUNNING;
 	sendThread_id = Paho_thread_getid();
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
-	while (!MQTTAsync_tostop)
+	while (!MQTTAsync_stopRequested())
 	{
 		int rc;
 		int command_count = 0;
@@ -1865,7 +1950,6 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 		timeout = 1000; /* 1 second for follow on waits */
 		MQTTAsync_checkTimeouts();
 	}
-	sendThread_state = STOPPING;
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	sendThread_state = STOPPED;
 	sendThread_id = 0;
@@ -2077,6 +2161,7 @@ static int MQTTAsync_completeConnection(MQTTAsyncs* m, Connack* connack)
 thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 {
 	long timeout = 10L; /* first time in we have a small timeout.  Gets things started more quickly */
+	int signal_send = 0;
 
 	FUNC_ENTRY;
 	Thread_set_name("MQTTAsync_rcv");
@@ -2098,9 +2183,9 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 		if (MQTTAsync_tostop)
 			break;
 
+		timeout = 1000L;
 		if (sock == 0)
 			continue;
-		timeout = 1000L;
 
 		/* find client corresponding to socket */
 		if (ListFindItem(MQTTAsync_handles, &sock, clientSockCompare) == NULL)
@@ -2377,7 +2462,8 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 						(*(m->disconnected))(m->disconnected_context, &disc->properties, disc->rc);
 					}
 					rc = MQTTProtocol_handleDisconnects(pack, m->c->net.socket);
-					m->c->connected = 0; /* don't send disconnect packet back */
+					/* sendDisconnect = 0: don't send disconnect packet back. connected is left
+					 * set so that nextOrClose calls connectionLost - issue #1619 */
 					nextOrClose(m, discrc, "Received disconnect", 0);
 				}
 				else
@@ -2389,8 +2475,9 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 	}
 	receiveThread_state = STOPPED;
 	receiveThread_id = 0;
+	signal_send = (sendThread_state != STOPPED);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
-	if (sendThread_state != STOPPED)
+	if (signal_send)
 		Thread_signal_evt(send_evt);
 
 #if defined(OPENSSL)
@@ -2437,6 +2524,8 @@ static void MQTTAsync_stop(void)
 		{
 			int count = 0;
 			MQTTAsync_tostop = 1;
+			Socket_interrupt();          /* wake receive thread from poll() */
+			Thread_signal_evt(send_evt); /* wake send thread from Thread_wait_evt */
 			while ((sendThread_state != STOPPED || receiveThread_state != STOPPED) && MQTTAsync_tostop != 0 && ++count < 100)
 			{
 				MQTTAsync_unlock_mutex(mqttasync_mutex);
@@ -2743,6 +2832,8 @@ int MQTTAsync_disconnect1(MQTTAsync handle, const MQTTAsync_disconnectOptions* o
 	{
 		dis->command.onSuccess = options->onSuccess;
 		dis->command.onFailure = options->onFailure;
+		/* The callbacks are read whatever the version, because since 1.3.1 the version 0
+		 * initializer has included them, and applications set them with it */
 		dis->command.onSuccess5 = options->onSuccess5;
 		dis->command.onFailure5 = options->onFailure5;
 		dis->command.context = options->context;
