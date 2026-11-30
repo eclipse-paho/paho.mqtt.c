@@ -1209,50 +1209,122 @@ if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
 	
 	ENDIF()
 
-	# SSL WANT_WRITE handshake test - validates proper handling of SSL_ERROR_WANT_WRITE/WANT_READ
-	IF (PAHO_BUILD_STATIC)
-		ADD_EXECUTABLE(
-			test_ssl_want_write-static
-			test_ssl_want_write.c
-		)
-		
-		TARGET_LINK_LIBRARIES(
-			test_ssl_want_write-static
-			paho-mqtt3cs-static
-		)
-		
-		ADD_TEST(
-			NAME test-ssl-want-write-handshake-static
-			COMMAND test_ssl_want_write-static "--hostname" ${MQTT_SSL_HOSTNAME} "--client_key" "${CERTDIR}/client.pem" "--server_key" "${CERTDIR}/test-root-ca.crt"
-		)
-		
-		SET_TESTS_PROPERTIES(
-			test-ssl-want-write-handshake-static
-			PROPERTIES TIMEOUT 60
-		)
-	ENDIF()
-	
-	IF (PAHO_BUILD_SHARED)
-		ADD_EXECUTABLE(
-			test_ssl_want_write
-			test_ssl_want_write.c
-		)
-		
-		TARGET_LINK_LIBRARIES(
-			test_ssl_want_write
-			paho-mqtt3cs
-		)
-		
-		ADD_TEST(
-			NAME test-ssl-want-write-handshake
-			COMMAND test_ssl_want_write "--hostname" ${MQTT_SSL_HOSTNAME} "--client_key" "${CERTDIR}/client.pem" "--server_key" "${CERTDIR}/test-root-ca.crt"
-		)
-		
-		SET_TESTS_PROPERTIES(
-			test-ssl-want-write-handshake
-			PROPERTIES TIMEOUT 60
-		)
-	ENDIF()
+	# Issue 1627: SSL_connect errors, injected by replacing the OpenSSL functions in the test
+	# program. That works for the static library, and on Linux for the shared library too,
+	# but not for the shared library on macOS, nor on Windows.
+	if(NOT WIN32)
+		set(ISSUE1627_ARGS "--hostname" ${MQTT_SSL_HOSTNAME} "--server_key" "${CERTDIR}/test-root-ca.crt")
+
+		if(PAHO_BUILD_STATIC)
+			add_executable(test_issue1627-static test_issue1627.c)
+			target_link_libraries(test_issue1627-static paho-mqtt3as-static ${LIBS_SYSTEM})
+
+			add_test(
+				NAME test_issue1627-1-want-write-continues-static
+				COMMAND "test_issue1627-static" "--test_no" "1" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-2-error-after-want-write-fails-static
+				COMMAND "test_issue1627-static" "--test_no" "2" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-3-error-fails-static
+				COMMAND "test_issue1627-static" "--test_no" "3" ${ISSUE1627_ARGS}
+			)
+
+			set_tests_properties(
+				test_issue1627-1-want-write-continues-static
+				test_issue1627-2-error-after-want-write-fails-static
+				test_issue1627-3-error-fails-static
+				PROPERTIES TIMEOUT 60
+			)
+		endif()
+
+		if(PAHO_BUILD_STATIC)
+			add_executable(test_issue1627sync-static test_issue1627.c)
+			target_link_libraries(test_issue1627sync-static paho-mqtt3cs-static ${LIBS_SYSTEM})
+			target_compile_definitions(test_issue1627sync-static PRIVATE TEST_SYNC)
+
+			add_test(
+				NAME test_issue1627-sync-1-want-write-continues-static
+				COMMAND "test_issue1627sync-static" "--test_no" "1" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-sync-2-error-after-want-write-fails-static
+				COMMAND "test_issue1627sync-static" "--test_no" "2" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-sync-3-error-fails-static
+				COMMAND "test_issue1627sync-static" "--test_no" "3" ${ISSUE1627_ARGS}
+			)
+
+			set_tests_properties(
+				test_issue1627-sync-1-want-write-continues-static
+				test_issue1627-sync-2-error-after-want-write-fails-static
+				test_issue1627-sync-3-error-fails-static
+				PROPERTIES TIMEOUT 60
+			)
+		endif()
+
+		if(PAHO_BUILD_SHARED AND NOT APPLE)
+			add_executable(test_issue1627 test_issue1627.c)
+			target_link_libraries(test_issue1627 paho-mqtt3as ${LIBS_SYSTEM})
+
+			add_test(
+				NAME test_issue1627-1-want-write-continues
+				COMMAND "test_issue1627" "--test_no" "1" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-2-error-after-want-write-fails
+				COMMAND "test_issue1627" "--test_no" "2" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-3-error-fails
+				COMMAND "test_issue1627" "--test_no" "3" ${ISSUE1627_ARGS}
+			)
+
+			set_tests_properties(
+				test_issue1627-1-want-write-continues
+				test_issue1627-2-error-after-want-write-fails
+				test_issue1627-3-error-fails
+				PROPERTIES TIMEOUT 60
+			)
+		endif()
+
+		if(PAHO_BUILD_SHARED AND NOT APPLE)
+			add_executable(test_issue1627sync test_issue1627.c)
+			target_link_libraries(test_issue1627sync paho-mqtt3cs ${LIBS_SYSTEM})
+			target_compile_definitions(test_issue1627sync PRIVATE TEST_SYNC)
+
+			add_test(
+				NAME test_issue1627-sync-1-want-write-continues
+				COMMAND "test_issue1627sync" "--test_no" "1" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-sync-2-error-after-want-write-fails
+				COMMAND "test_issue1627sync" "--test_no" "2" ${ISSUE1627_ARGS}
+			)
+
+			add_test(
+				NAME test_issue1627-sync-3-error-fails
+				COMMAND "test_issue1627sync" "--test_no" "3" ${ISSUE1627_ARGS}
+			)
+
+			set_tests_properties(
+				test_issue1627-sync-1-want-write-continues
+				test_issue1627-sync-2-error-after-want-write-fails
+				test_issue1627-sync-3-error-fails
+				PROPERTIES TIMEOUT 60
+			)
+		endif()
+	endif()
 ENDIF()
 
 
@@ -1964,6 +2036,11 @@ if(PAHO_BUILD_STATIC)
 		COMMAND "test11-static" "--test_no" "9" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
 	)
 	
+	add_test(
+		NAME test11-10-server_disconnect-static
+		COMMAND "test11-static" "--test_no" "10" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
 	set_tests_properties(
 		test11-1-client_topic_aliases-static
 		test11-2-server_topic_aliases-static
@@ -1974,6 +2051,7 @@ if(PAHO_BUILD_STATIC)
 		test11-7-request_response-static
 		test11-8-subscribe_options-static
 		test11-9-shared_subscriptions-static
+		test11-10-server_disconnect-static
 		PROPERTIES TIMEOUT 540
 	)
 endif()
@@ -2027,6 +2105,11 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test11" "--test_no" "9" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
 	)
 	
+	add_test(
+		NAME test11-10-server_disconnect
+		COMMAND "test11" "--test_no" "10" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
 	set_tests_properties(
 		test11-1-client_topic_aliases
 		test11-2-server_topic_aliases
@@ -2037,6 +2120,7 @@ if(PAHO_BUILD_SHARED)
 		test11-7-request_response
 		test11-8-subscribe_options
 		test11-9-shared_subscriptions
+		test11-10-server_disconnect
 		PROPERTIES TIMEOUT 540
 	)
 endif()
@@ -2051,6 +2135,100 @@ if(NOT PAHO_HIGH_PERFORMANCE)
     add_executable(test_issue373 test_issue373.c)
     target_link_libraries(test_issue373 paho-mqtt3a)
   endif()
+endif()
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1355-static test_issue1355.c)
+	target_link_libraries(test_issue1355-static paho-mqtt3a-static)
+
+	add_test(
+		NAME test_issue1355-1-qos2_maxinflight1_back_to_back-static
+		COMMAND "test_issue1355-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1355 test_issue1355.c)
+	target_link_libraries(test_issue1355 paho-mqtt3a)
+
+	add_test(
+		NAME test_issue1355-1-qos2_maxinflight1_back_to_back
+		COMMAND "test_issue1355" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1700-static test_issue1700.c)
+	target_link_libraries(test_issue1700-static paho-mqtt3a-static)
+
+	add_test(
+		NAME test_issue1700-1-tcp_connect_pending_cpu_and_logs-static
+		COMMAND "test_issue1700-static" "--test_no" "1"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1700 test_issue1700.c)
+	target_link_libraries(test_issue1700 paho-mqtt3a)
+
+	add_test(
+		NAME test_issue1700-1-tcp_connect_pending_cpu_and_logs
+		COMMAND "test_issue1700" "--test_no" "1"
+	)
+endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1705-static test_issue1705.c)
+	target_link_libraries(test_issue1705-static paho-mqtt3c-static)
+
+	add_executable(test_issue1705a-static test_issue1705.c)
+	target_compile_definitions(test_issue1705a-static PRIVATE ASYNC)
+	target_link_libraries(test_issue1705a-static paho-mqtt3a-static)
+
+	add_test(
+		NAME test_issue1705-1-sync-create-connect-destroy-fd-leak-static
+		COMMAND "test_issue1705-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1705-2-sync-create-destroy-fd-leak-static
+		COMMAND "test_issue1705-static" "--test_no" "2"
+	)
+	add_test(
+		NAME test_issue1705a-1-async-create-connect-destroy-fd-leak-static
+		COMMAND "test_issue1705a-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1705a-2-async-create-destroy-fd-leak-static
+		COMMAND "test_issue1705a-static" "--test_no" "2"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1705 test_issue1705.c)
+	target_link_libraries(test_issue1705 paho-mqtt3c)
+
+	add_executable(test_issue1705a test_issue1705.c)
+	target_compile_definitions(test_issue1705a PRIVATE ASYNC)
+	target_link_libraries(test_issue1705a paho-mqtt3a)
+
+	add_test(
+		NAME test_issue1705-1-sync-create-connect-destroy-fd-leak
+		COMMAND "test_issue1705" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1705-2-sync-create-destroy-fd-leak
+		COMMAND "test_issue1705" "--test_no" "2"
+	)
+	add_test(
+		NAME test_issue1705a-1-async-create-connect-destroy-fd-leak
+		COMMAND "test_issue1705a" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1705a-2-async-create-destroy-fd-leak
+		COMMAND "test_issue1705a" "--test_no" "2"
+	)
 endif()
 
 
@@ -2211,4 +2389,432 @@ if(PAHO_BUILD_SHARED)
     test_conformance-10-user_property_order
     PROPERTIES TIMEOUT 60
   )
+endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1592-static test_issue1592.c)
+	target_link_libraries(test_issue1592-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1592-1-publish-not-corrupted-after-write-error-static
+		COMMAND "test_issue1592-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1592-2-no-double-free-after-write-error-cleansession-static
+		COMMAND "test_issue1592-static" "--test_no" "2"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1592 test_issue1592.c)
+	target_link_libraries(test_issue1592 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1592-1-publish-not-corrupted-after-write-error
+		COMMAND "test_issue1592" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1592-2-no-double-free-after-write-error-cleansession
+		COMMAND "test_issue1592" "--test_no" "2"
+	)
+endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1592ws-static test_issue1592ws.c)
+	target_link_libraries(test_issue1592ws-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1592ws-1-publish-not-masked-after-interrupted-write-static
+		COMMAND "test_issue1592ws-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1592ws-2-publish-not-masked-after-abandoned-write-static
+		COMMAND "test_issue1592ws-static" "--test_no" "2"
+	)
+	add_test(
+		NAME test_issue1592ws-3-publish-not-persisted-masked-static
+		COMMAND "test_issue1592ws-static" "--test_no" "3"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1592ws test_issue1592ws.c)
+	target_link_libraries(test_issue1592ws paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1592ws-1-publish-not-masked-after-interrupted-write
+		COMMAND "test_issue1592ws" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1592ws-2-publish-not-masked-after-abandoned-write
+		COMMAND "test_issue1592ws" "--test_no" "2"
+	)
+	add_test(
+		NAME test_issue1592ws-3-publish-not-persisted-masked
+		COMMAND "test_issue1592ws" "--test_no" "3"
+	)
+endif()
+if(PAHO_BUILD_STATIC)
+	add_executable(test_pending_write-static test_pending_write.c)
+	target_link_libraries(test_pending_write-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_pending_write-1-qos0-write-continued-promptly-static
+		COMMAND "test_pending_write-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_pending_write-2-qos1-write-continued-promptly-static
+		COMMAND "test_pending_write-static" "--test_no" "2"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_pending_write test_pending_write.c)
+	target_link_libraries(test_pending_write paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_pending_write-1-qos0-write-continued-promptly
+		COMMAND "test_pending_write" "--test_no" "1"
+	)
+	add_test(
+		NAME test_pending_write-2-qos1-write-continued-promptly
+		COMMAND "test_pending_write" "--test_no" "2"
+	)
+endif()
+
+if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
+	if(PAHO_BUILD_STATIC)
+		add_executable(test_issue1539-static test_issue1539.c)
+		target_link_libraries(test_issue1539-static paho-mqtt3as-static ${LIBS_SYSTEM})
+
+		add_test(
+			NAME test_issue1539-1-concurrent-connects-no-double-free-static
+			COMMAND "test_issue1539-static" "--test_no" "1"
+		)
+	endif()
+
+	if(PAHO_BUILD_SHARED)
+		add_executable(test_issue1539 test_issue1539.c)
+		target_link_libraries(test_issue1539 paho-mqtt3as ${LIBS_SYSTEM})
+
+		add_test(
+			NAME test_issue1539-1-concurrent-connects-no-double-free
+			COMMAND "test_issue1539" "--test_no" "1"
+		)
+	endif()
+endif()
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1541-static test_issue1541.c)
+	target_link_libraries(test_issue1541-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1541-1-disconnect-fails-after-connection-lost-static
+		COMMAND "test_issue1541-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1541-2-disconnect-not-ended-by-connect-timeout-static
+		COMMAND "test_issue1541-static" "--test_no" "2"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1541 test_issue1541.c)
+	target_link_libraries(test_issue1541 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1541-1-disconnect-fails-after-connection-lost
+		COMMAND "test_issue1541" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1541-2-disconnect-not-ended-by-connect-timeout
+		COMMAND "test_issue1541" "--test_no" "2"
+	)
+endif()
+
+# Issue 1617: an acknowledgement which does not fit the message it is for
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1617-static test_issue1617.c)
+	target_link_libraries(test_issue1617-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1617-1-puback-for-qos2-static
+		COMMAND "test_issue1617-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1617-2-pubcomp-for-qos1-static
+		COMMAND "test_issue1617-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1617-3-pubcomp-before-pubrec-static
+		COMMAND "test_issue1617-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1617-4-pubrec-for-qos1-static
+		COMMAND "test_issue1617-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1617-5-mqtt5-puback-for-qos2-static
+		COMMAND "test_issue1617-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1617-6-mqtt5-pubrec-failure-for-qos1-static
+		COMMAND "test_issue1617-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1617-7-puback-for-qos1-static
+		COMMAND "test_issue1617-static" "--test_no" "7"
+	)
+endif()
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1617sync-static test_issue1617.c)
+	target_link_libraries(test_issue1617sync-static paho-mqtt3c-static ${LIBS_SYSTEM})
+	target_compile_definitions(test_issue1617sync-static PRIVATE TEST_SYNC)
+
+	add_test(
+		NAME test_issue1617-sync-1-puback-for-qos2-static
+		COMMAND "test_issue1617sync-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-2-pubcomp-for-qos1-static
+		COMMAND "test_issue1617sync-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-3-pubcomp-before-pubrec-static
+		COMMAND "test_issue1617sync-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-4-pubrec-for-qos1-static
+		COMMAND "test_issue1617sync-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-5-mqtt5-puback-for-qos2-static
+		COMMAND "test_issue1617sync-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-6-mqtt5-pubrec-failure-for-qos1-static
+		COMMAND "test_issue1617sync-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-7-puback-for-qos1-static
+		COMMAND "test_issue1617sync-static" "--test_no" "7"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1617 test_issue1617.c)
+	target_link_libraries(test_issue1617 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1617-1-puback-for-qos2
+		COMMAND "test_issue1617" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1617-2-pubcomp-for-qos1
+		COMMAND "test_issue1617" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1617-3-pubcomp-before-pubrec
+		COMMAND "test_issue1617" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1617-4-pubrec-for-qos1
+		COMMAND "test_issue1617" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1617-5-mqtt5-puback-for-qos2
+		COMMAND "test_issue1617" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1617-6-mqtt5-pubrec-failure-for-qos1
+		COMMAND "test_issue1617" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1617-7-puback-for-qos1
+		COMMAND "test_issue1617" "--test_no" "7"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1617sync test_issue1617.c)
+	target_link_libraries(test_issue1617sync paho-mqtt3c ${LIBS_SYSTEM})
+	target_compile_definitions(test_issue1617sync PRIVATE TEST_SYNC)
+
+	add_test(
+		NAME test_issue1617-sync-1-puback-for-qos2
+		COMMAND "test_issue1617sync" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-2-pubcomp-for-qos1
+		COMMAND "test_issue1617sync" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-3-pubcomp-before-pubrec
+		COMMAND "test_issue1617sync" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-4-pubrec-for-qos1
+		COMMAND "test_issue1617sync" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-5-mqtt5-puback-for-qos2
+		COMMAND "test_issue1617sync" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-6-mqtt5-pubrec-failure-for-qos1
+		COMMAND "test_issue1617sync" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1617-sync-7-puback-for-qos1
+		COMMAND "test_issue1617sync" "--test_no" "7"
+	)
+endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1727-static test_issue1727.c)
+	target_link_libraries(test_issue1727-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1727-1-create-options-initializer-version-static
+		COMMAND "test_issue1727-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1727-2-persistqos0-off-version3-static
+		COMMAND "test_issue1727-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1727-3-persistqos0-on-version3-static
+		COMMAND "test_issue1727-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1727-4-persistqos0-ignored-version2-static
+		COMMAND "test_issue1727-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1727-5-no-read-past-older-versions-static
+		COMMAND "test_issue1727-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1727-6-no-read-past-older-connect-options-static
+		COMMAND "test_issue1727-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1727-7-no-read-past-older-response-options-static
+		COMMAND "test_issue1727-static" "--test_no" "7" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_issue1727-8-mqtt5-sendmessage-no-write-to-response-options-static
+		COMMAND "test_issue1727-static" "--test_no" "8" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1727 test_issue1727.c)
+	target_link_libraries(test_issue1727 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1727-1-create-options-initializer-version
+		COMMAND "test_issue1727" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1727-2-persistqos0-off-version3
+		COMMAND "test_issue1727" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1727-3-persistqos0-on-version3
+		COMMAND "test_issue1727" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1727-4-persistqos0-ignored-version2
+		COMMAND "test_issue1727" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1727-5-no-read-past-older-versions
+		COMMAND "test_issue1727" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1727-6-no-read-past-older-connect-options
+		COMMAND "test_issue1727" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1727-7-no-read-past-older-response-options
+		COMMAND "test_issue1727" "--test_no" "7" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_issue1727-8-mqtt5-sendmessage-no-write-to-response-options
+		COMMAND "test_issue1727" "--test_no" "8" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1619-static test_issue1619.c)
+	target_link_libraries(test_issue1619-static paho-mqtt3c-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1619-1-sync-server-disconnect-with-disconnected-static
+		COMMAND "test_issue1619-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_issue1619-2-sync-server-disconnect-static
+		COMMAND "test_issue1619-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1619 test_issue1619.c)
+	target_link_libraries(test_issue1619 paho-mqtt3c ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1619-1-sync-server-disconnect-with-disconnected
+		COMMAND "test_issue1619" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_issue1619-2-sync-server-disconnect
+		COMMAND "test_issue1619" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
 endif()

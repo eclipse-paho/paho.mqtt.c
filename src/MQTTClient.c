@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - bug 384016 - segv setting will message
@@ -333,6 +340,7 @@ struct props_rc_parms
 	MQTTClients* m;
 	MQTTProperties* properties;
 	enum MQTTReasonCodes reasonCode;
+	int connection_lost; /* call connectionLost after disconnected */
 };
 
 static void MQTTClient_terminate(void);
@@ -776,6 +784,11 @@ static thread_return_type WINAPI call_disconnected(void* context)
 	struct props_rc_parms* pr = (struct props_rc_parms*)context;
 
 	(*(pr->m->disconnected))(pr->m->disconnected_context, pr->properties, pr->reasonCode);
+	if (pr->connection_lost && pr->m->cl)
+	{
+		Log(TRACE_MIN, -1, "Calling connectionLost for client %s", pr->m->c->clientID);
+		(*(pr->m->cl))(pr->m->context, NULL);
+	}
 	MQTTProperties_free(pr->properties);
 	free(pr->properties);
 	free(pr);
@@ -957,26 +970,35 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 				}
 				else if (m->c->MQTTVersion >= MQTTVERSION_5)
 				{
-					if (pack->header.bits.type == DISCONNECT && m->disconnected)
+					if (pack->header.bits.type == DISCONNECT)
 					{
-						struct props_rc_parms* dp;
+						/* The server is closing the connection, so close it here too, without sending
+						 * DISCONNECT back. Call disconnected, if set, and then connectionLost, as when
+						 * the connection is lost any other way (#1619) */
+						struct props_rc_parms* dp = NULL;
 						Ack* disc = (Ack*)pack;
 
-						dp = malloc(sizeof(struct props_rc_parms));
-						if (dp)
+						if (m->disconnected && (dp = malloc(sizeof(struct props_rc_parms))) != NULL)
 						{
 							dp->m = m;
 							dp->reasonCode = disc->rc;
-							dp->properties = malloc(sizeof(MQTTProperties));
-							if (dp->properties)
-							{
+							dp->connection_lost = m->c->connected;
+							if ((dp->properties = malloc(sizeof(MQTTProperties))) != NULL)
 								*(dp->properties) = disc->properties;
-								MQTTClient_disconnect1(m, 10, 0, 1, MQTTREASONCODE_SUCCESS, NULL, 0);
-								Log(TRACE_MIN, -1, "Calling disconnected for client %s", m->c->clientID);
-								Paho_thread_start(call_disconnected, dp);
-							}
 							else
+							{
 								free(dp);
+								dp = NULL;
+							}
+						}
+						if (dp == NULL)
+							MQTTProperties_free(&disc->properties);
+						/* with a disconnected callback, connectionLost is called after it, by call_disconnected */
+						MQTTClient_disconnect1(m, 10, dp == NULL, 1, MQTTREASONCODE_SUCCESS, NULL, 0);
+						if (dp)
+						{
+							Log(TRACE_MIN, -1, "Calling disconnected for client %s", m->c->clientID);
+							Paho_thread_start(call_disconnected, dp);
 						}
 						free(disc);
 					}
@@ -1903,7 +1925,7 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 			if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
 				serverURI += strlen(URI_TCP);
 			else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-				serverURI += strlen(URI_TCP);
+				serverURI += strlen(URI_MQTT);
 			else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
 			{
 				serverURI += strlen(URI_WS);
@@ -2447,7 +2469,6 @@ MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topicName, int p
 		rc = PAHO_MEMORY_ERROR;
 		goto exit_and_free;
 	}
-	memset(p->mask, '\0', sizeof(p->mask));
 	p->payload = NULL;
 	p->payloadlen = payloadlen;
 	if (payloadlen > 0)
@@ -2628,7 +2649,7 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 		/* 0 from getReadySocket indicates no work to do, rc -1 == error */
 #endif
 		start = MQTTTime_start_clock();
-		*sock = Socket_getReadySocket(0, (int)timeout, socket_mutex, rc, &interrupted);
+		*sock = Socket_getReadySocket(0, (int)timeout, socket_mutex, &rc1, &interrupted);
 		*rc = rc1;
 		if (*sock == 0 && timeout >= 100L && MQTTTime_elapsed(start) < (int64_t)10)
 			MQTTTime_sleep(100L);
@@ -2665,17 +2686,19 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 			else if (pack->header.bits.type == PUBACK || pack->header.bits.type == PUBCOMP)
 			{
 				int msgid;
+				int wrongAck; /* the ack doesn't fit the message, so the connection will be closed - issue #1617 */
 
 				ack = (pack->header.bits.type == PUBCOMP) ? *(Pubcomp*)pack : *(Puback*)pack;
 				msgid = ack.msgId;
-				if (m && m->c->MQTTVersion >= MQTTVERSION_5 && m->published)
+				wrongAck = m && MQTTProtocol_isWrongAck(m->c, pack->header.bits.type, msgid);
+				if (m && !wrongAck && m->c->MQTTVersion >= MQTTVERSION_5 && m->published)
 				{
 					Log(TRACE_MIN, -1, "Calling published for client %s, msgid %d", m->c->clientID, msgid);
 					(*(m->published))(m->published_context, msgid, pack->header.bits.type, &ack.properties, ack.rc);
 				}
 				*rc = (pack->header.bits.type == PUBCOMP) ?
 					MQTTProtocol_handlePubcomps(pack, *sock, NULL) : MQTTProtocol_handlePubacks(pack, *sock, NULL);
-				if (m && m->dc)
+				if (m && !wrongAck && m->dc)
 				{
 					Log(TRACE_MIN, -1, "Calling deliveryComplete for client %s, msgid %d", m->c->clientID, msgid);
 					(*(m->dc))(m->context, msgid);
@@ -2685,7 +2708,8 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 			{
 				Pubrec* pubrec = (Pubrec*)pack;
 
-				if (m && m->c->MQTTVersion >= MQTTVERSION_5 && m->published && pubrec->rc >= MQTTREASONCODE_UNSPECIFIED_ERROR)
+				if (m && m->c->MQTTVersion >= MQTTVERSION_5 && m->published && pubrec->rc >= MQTTREASONCODE_UNSPECIFIED_ERROR &&
+						!MQTTProtocol_isWrongAck(m->c, PUBREC, pubrec->msgId))
 				{
 					Log(TRACE_MIN, -1, "Calling published for client %s, msgid %d", m->c->clientID, ack.msgId);
 					(*(m->published))(m->published_context, pubrec->msgId, pack->header.bits.type,

@@ -10,6 +10,13 @@
 #  and the Eclipse Distribution License is available at
 #    http://www.eclipse.org/org/documents/edl-v10.php.
 #
+#  AI Disclosure: This file was partly AI-generated. The AI-generated
+#  portions are made available under CC0-1.0 and not subject to the
+#  project's licence. The human contributor has reviewed and verified
+#  that the code is correct.
+#
+#  SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+#
 #  Contributors:
 #     Rainer Poisel - initial version
 #     Genis Riera Perez - Add support for building debian package
@@ -26,7 +33,7 @@ message(STATUS "CMake version: " ${CMAKE_VERSION})
 message(STATUS "CMake system name: " ${CMAKE_SYSTEM_NAME})
 
 set(CMAKE_SCRIPTS "${PROJECT_SOURCE_DIR}/cmake")
-set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
+list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake/modules")
 
 ## Project Version
 ## Previously we read in the version from these files, but now we use the 
@@ -42,7 +49,13 @@ endif()
 
 include(GNUInstallDirs)
 
-string(TIMESTAMP BUILD_TIMESTAMP UTC)
+## The timestamp is that of the release, not the build, so that builds are reproducible.
+## Update version.date with the version files when making a release.
+file(STRINGS version.date BUILD_TIMESTAMP LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS version.date)
+if(NOT BUILD_TIMESTAMP MATCHES "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$")
+  message(FATAL_ERROR "version.date must contain a UTC timestamp like 2026-02-20T17:23:15Z, not \"${BUILD_TIMESTAMP}\"")
+endif()
 message(STATUS "Timestamp is ${BUILD_TIMESTAMP}")
 
 if(WIN32)
@@ -102,6 +115,7 @@ if(PAHO_BUILD_DEB_PACKAGE)
   set(CMAKE_INSTALL_DOCDIR share/doc/libpaho-mqtt)
   set(CPACK_DEBIAN_PACKAGE_GENERATE_SHLIBS ON)
   set(CPACK_DEBIAN_PACKAGE_GENERATE_SHLIBS_POLICY ">=")
+  set(PAHO_ENABLE_CPACK TRUE)
 endif()
 
 add_subdirectory(src)
@@ -136,16 +150,16 @@ if(PAHO_ENABLE_CPACK)
    else()
      set(CPACK_GENERATOR "TGZ")
    endif()
+
+  set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
+  set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
+  set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})
+
+  include(CPack)
 else()
   file(GLOB samples "src/samples/*.c")
   install(FILES ${samples} DESTINATION ${CMAKE_INSTALL_DOCDIR})
 endif()
-
-set(CPACK_PACKAGE_VERSION_MAJOR ${PROJECT_VERSION_MAJOR})
-set(CPACK_PACKAGE_VERSION_MINOR ${PROJECT_VERSION_MINOR})
-set(CPACK_PACKAGE_VERSION_PATCH ${PROJECT_VERSION_PATCH})
-
-include(CPack)
 
 if(PAHO_ENABLE_TESTING)
   enable_testing()
