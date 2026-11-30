@@ -1,0 +1,74 @@
+# Copyright (c) 2026 Ian Craggs and others
+#
+# AI Disclosure: This file was partly AI-generated. The AI-generated
+# portions are made available under CC0-1.0 and not subject to the
+# project's licence. The human contributor has reviewed and verified
+# that the code is correct.
+#
+# SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+#
+# Windows build and test, replicating the first AppVeyor matrix entry
+# (appveyor.yml): x64, shared libraries only, HIGH_PERFORMANCE off, NMake,
+# Release, SSL on, samples on, full ctest run against the Paho test broker
+# and the mqttsas.py proxy. Uses the runner's current Visual Studio and its
+# preinstalled 64-bit OpenSSL rather than AppVeyor's VS2013 / OpenSSL 1.1.1.
+name: "Builds for Windows"
+on: [push, pull_request]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PAHO_WINDOWS_BUILD_BIT: x64
+      PAHO_BUILD_STATIC: FALSE
+      PAHO_BUILD_SHARED: TRUE
+      PAHO_HIGH_PERFORMANCE: FALSE
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+      - name: Find OpenSSL
+        shell: pwsh
+        run: |
+          $dir = "C:\Program Files\OpenSSL"
+          if (-not (Test-Path "$dir\include\openssl\ssl.h")) {
+            Write-Error "OpenSSL not found at $dir"
+            exit 1
+          }
+          "OPENSSL_ROOT_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$dir\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          & "$dir\bin\openssl.exe" version
+          python --version
+      - name: Build
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set VSDIR=%%i
+          call "%VSDIR%\VC\Auxiliary\Build\vcvarsall.bat" %PAHO_WINDOWS_BUILD_BIT% || exit /b 1
+          mkdir build.paho
+          cd build.paho
+          cmake -G "NMake Makefiles" -DPAHO_WITH_SSL=TRUE "-DOPENSSL_ROOT_DIR=%OPENSSL_ROOT_DIR%" -DPAHO_BUILD_DOCUMENTATION=FALSE -DPAHO_BUILD_SAMPLES=TRUE -DCMAKE_BUILD_TYPE=Release -DCMAKE_VERBOSE_MAKEFILE=TRUE -DPAHO_BUILD_STATIC=%PAHO_BUILD_STATIC% -DPAHO_BUILD_SHARED=%PAHO_BUILD_SHARED% -DPAHO_HIGH_PERFORMANCE=%PAHO_HIGH_PERFORMANCE% .. || exit /b 1
+          nmake || exit /b 1
+      # The broker, proxy and tests share one step so the background
+      # processes are certainly still running when ctest starts.
+      - name: Run tests
+        shell: pwsh
+        run: |
+          git clone https://github.com/eclipse/paho.mqtt.testing.git
+          $top = $PWD.Path
+          Start-Process python -ArgumentList 'startbroker.py -c localhost_testing.conf' `
+            -WorkingDirectory "$top\paho.mqtt.testing\interoperability" `
+            -RedirectStandardOutput "$top\broker.log" -RedirectStandardError "$top\broker.err"
+          Start-Process python -ArgumentList "$top\test\mqttsas.py" -WorkingDirectory $top `
+            -RedirectStandardOutput "$top\proxy.log" -RedirectStandardError "$top\proxy.err"
+          Start-Sleep -Seconds 5
+          cd build.paho
+          ctest -T test -VV --timeout 600
+          $rc = $LASTEXITCODE
+          Stop-Process -Name python -ErrorAction SilentlyContinue
+          exit $rc
+      - name: Show broker and proxy logs
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($f in 'broker.log','broker.err','proxy.log','proxy.err') {
+            if (Test-Path $f) { "==== $f"; Get-Content $f -Tail 200 }
+          }
