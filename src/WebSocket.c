@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Keith Holman - initial implementation and documentation
  *    Ian Craggs - use memory tracking
@@ -1391,8 +1398,17 @@ int WebSocket_upgrade( networkHandles *net )
 #endif
 
 		read_buf = WebSocket_getRawSocketData( net, 12u, &rcv, &rc);
-		if (rc == SOCKET_ERROR)
+		/* A NULL buffer means the read failed: the connection was closed or
+		 * reset, or a TLS alert arrived (for instance the server rejecting a
+		 * missing client certificate).  Report that as an error rather than
+		 * waiting for more data that will never come. */
+		if (rc == SOCKET_ERROR || read_buf == NULL)
+		{
+			Log(TRACE_PROTOCOL, -1, "WebSocket upgrade read failed, rc %d", rc);
+			if (rc != SSL_FATAL)
+				rc = SOCKET_ERROR;
 			goto exit;
+		}
 
 		if ((read_buf == NULL) || rcv < 12u)
 		{
@@ -1420,11 +1436,16 @@ int WebSocket_upgrade( networkHandles *net )
 			 * has no fixed length, so read whatever has arrived and look for
 			 * the blank line that terminates the headers. */
 			read_buf = WebSocket_getRawSocketData(net, WS_HTTP_RESPONSE_MAX, &rcv, &rc);
-			if (rc == SOCKET_ERROR)
+			if (rc == SOCKET_ERROR || read_buf == NULL)
+			{
+				Log(TRACE_PROTOCOL, -1, "WebSocket upgrade response read failed, rc %d", rc);
+				if (rc != SSL_FATAL)
+					rc = SOCKET_ERROR;
 				goto exit;
+			}
 
 			/* Did we read the whole response? */
-			hdr_end = read_buf ? WebSocket_strcasefind(read_buf, "\r\n\r\n", rcv) : NULL;
+			hdr_end = WebSocket_strcasefind(read_buf, "\r\n\r\n", rcv);
 			if (hdr_end == NULL)
 			{
 				Log(TRACE_PROTOCOL, -1, "WebSocket HTTP upgrade response read not complete %lu", rcv);
