@@ -903,7 +903,9 @@ LIBMQTT_API int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsyn
 
 /**
  * Reconnects a client with the previously used connect options.  Connect
- * must have previously been called for this to work.
+ * must have previously been called for this to work.  If the connect options
+ * included a list of serverURIs, they are tried in order from the first, as they
+ * are by MQTTAsync_connect().
  * @param handle A valid client handle from a successful call to
  * MQTTAsync_create().
  * @return ::MQTTASYNC_SUCCESS if the callbacks were correctly set,
@@ -1332,6 +1334,11 @@ typedef struct
       * specify either an IP address or a domain name. For instance, to connect to
       * a server running on the local machines with the default MQTT port, specify
       * <i>tcp://localhost:1883</i>.
+      *
+      * The servers are tried in order, from the first, until a connection succeeds.
+      * If an established connection is lost, the servers after the one it was to are tried.
+      * A reconnect, whether by MQTTAsync_reconnect() or automatic reconnect, tries them
+      * all again from the first.
       */
 	char* const* serverURIs;
 	/**
