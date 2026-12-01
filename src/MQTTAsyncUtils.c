@@ -3141,7 +3141,11 @@ static int MQTTAsync_connecting(MQTTAsyncs* m)
 	}
 
 exit:
-	if ((rc != 0 && rc != TCPSOCKET_INTERRUPTED && (m->c->connect_state != SSL_IN_PROGRESS && m->c->connect_state != WEBSOCKET_IN_PROGRESS)) || (rc == SSL_FATAL))
+	/* SOCKET_ERROR while waiting for the websocket upgrade is a real failure
+	 * (the connection was closed, or the upgrade request or response failed),
+	 * so fail the connect now instead of waiting for the connect timeout. */
+	if ((rc != 0 && rc != TCPSOCKET_INTERRUPTED && (m->c->connect_state != SSL_IN_PROGRESS && m->c->connect_state != WEBSOCKET_IN_PROGRESS)) || (rc == SSL_FATAL) ||
+		(rc == SOCKET_ERROR && m->c->connect_state == WEBSOCKET_IN_PROGRESS))
 		nextOrClose(m, MQTTASYNC_FAILURE, "TCP/TLS connect failure", 0);
 
 	FUNC_EXIT_RC(rc);
