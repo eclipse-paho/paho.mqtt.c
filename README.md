@@ -1,7 +1,8 @@
-[![Builds for Linux](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_linux.yml/badge.svg?branch=develop)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_linux.yml?query=branch%3Adevelop)
-[![Builds for MacOS](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_macos.yml/badge.svg?branch=develop)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_macos.yml?query=branch%3Adevelop)
-[![Test LibreSSL](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/test_libressl.yml/badge.svg?branch=develop)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/test_libressl.yml?query=branch%3Adevelop)
-[![AppVeyor Build Status](https://ci.appveyor.com/api/projects/status/github/eclipse-paho/paho.mqtt.c?branch=develop&svg=true)](https://ci.appveyor.com/project/eclipsewebmaster/paho-mqtt-c/branch/develop)
+[![Builds for Linux](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_linux.yml/badge.svg?branch=1.4)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_linux.yml?query=branch%3A1.4)
+[![Builds for MacOS](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_macos.yml/badge.svg?branch=1.4)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_macos.yml?query=branch%3A1.4)
+[![Test LibreSSL](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/test_libressl.yml/badge.svg?branch=1.4)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/test_libressl.yml?query=branch%3A1.4)
+[![Builds for Windows](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_windows.yml/badge.svg?branch=1.4)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_windows.yml?query=branch%3A1.4)
+[![AppVeyor Build Status](https://ci.appveyor.com/api/projects/status/github/eclipse-paho/paho.mqtt.c?branch=1.4&svg=true)](https://ci.appveyor.com/project/eclipsewebmaster/paho-mqtt-c/branch/1.4)
 [![Coverity Scan Build Status](https://scan.coverity.com/projects/2339/badge.svg)](https://scan.coverity.com/projects/paho-c)
 
 # Eclipse Paho C Client Library for the MQTT Protocol
