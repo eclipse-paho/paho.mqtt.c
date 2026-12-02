@@ -2657,6 +2657,97 @@ if(PAHO_BUILD_SHARED)
 	)
 endif()
 
+# Issue 1661: a reconnect works through the serverURIs list from the first entry
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1661-static test_issue1661.c)
+	target_link_libraries(test_issue1661-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1661-1-reconnect-after-failover-to-last-static
+		COMMAND "test_issue1661-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1661-2-auto-reconnect-after-failover-to-last-static
+		COMMAND "test_issue1661-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1661-3-reconnect-after-connect-to-last-static
+		COMMAND "test_issue1661-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1661-4-auto-reconnect-after-connect-to-last-static
+		COMMAND "test_issue1661-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1661-5-reconnect-after-failed-connect-static
+		COMMAND "test_issue1661-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1661-6-auto-reconnect-after-failed-connect-static
+		COMMAND "test_issue1661-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1661-7-reconnect-after-failed-connect-unresolvable-last-static
+		COMMAND "test_issue1661-static" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_issue1661-8-auto-reconnect-after-failed-connect-unresolvable-last-static
+		COMMAND "test_issue1661-static" "--test_no" "8"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1661 test_issue1661.c)
+	target_link_libraries(test_issue1661 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1661-1-reconnect-after-failover-to-last
+		COMMAND "test_issue1661" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1661-2-auto-reconnect-after-failover-to-last
+		COMMAND "test_issue1661" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1661-3-reconnect-after-connect-to-last
+		COMMAND "test_issue1661" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1661-4-auto-reconnect-after-connect-to-last
+		COMMAND "test_issue1661" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1661-5-reconnect-after-failed-connect
+		COMMAND "test_issue1661" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1661-6-auto-reconnect-after-failed-connect
+		COMMAND "test_issue1661" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1661-7-reconnect-after-failed-connect-unresolvable-last
+		COMMAND "test_issue1661" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_issue1661-8-auto-reconnect-after-failed-connect-unresolvable-last
+		COMMAND "test_issue1661" "--test_no" "8"
+	)
+endif()
+
 # Issue 1617: an acknowledgement which does not fit the message it is for
 if(PAHO_BUILD_STATIC)
 	add_executable(test_issue1617-static test_issue1617.c)

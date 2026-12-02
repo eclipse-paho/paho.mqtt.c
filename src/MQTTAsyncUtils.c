@@ -1910,6 +1910,8 @@ static void MQTTAsync_checkTimeouts(void)
 				memset(conn, '\0', sizeof(MQTTAsync_queuedCommand));
 				conn->client = m;
 				conn->command = m->connect;
+				/* work through the serverURIs from the first, as connect does - issue #1661 */
+				conn->command.details.conn.currentURI = 0;
 	  			/* make sure that the version attempts are restarted */
 				if (m->c->MQTTVersion == MQTTVERSION_DEFAULT)
 					conn->command.details.conn.MQTTVersion = 0;
