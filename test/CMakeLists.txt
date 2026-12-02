@@ -2625,6 +2625,60 @@ if(PAHO_BUILD_SHARED)
 	)
 endif()
 
+# Issue 1726 (PR): a TLS connect when SSL_CTX_new() fails must fail, not crash.
+# The test exits with 77, which CTest reports as skipped, where it cannot make SSL_CTX_new() fail.
+if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
+	if(PAHO_BUILD_STATIC)
+		add_executable(test_issue1726-static test_issue1726.c)
+		target_link_libraries(test_issue1726-static paho-mqtt3as-static ${LIBS_SYSTEM})
+
+		add_executable(test_issue1726-sync-static test_issue1726.c)
+		target_compile_definitions(test_issue1726-sync-static PRIVATE ISSUE1726_SYNC)
+		target_link_libraries(test_issue1726-sync-static paho-mqtt3cs-static ${LIBS_SYSTEM})
+
+		add_test(
+			NAME test_issue1726-1-async-ssl-ctx-new-failure-static
+			COMMAND "test_issue1726-static" "--test_no" "1"
+		)
+
+		add_test(
+			NAME test_issue1726-1-sync-ssl-ctx-new-failure-static
+			COMMAND "test_issue1726-sync-static" "--test_no" "1"
+		)
+
+		set_tests_properties(
+			test_issue1726-1-async-ssl-ctx-new-failure-static
+			test_issue1726-1-sync-ssl-ctx-new-failure-static
+			PROPERTIES SKIP_RETURN_CODE 77
+		)
+	endif()
+
+	if(PAHO_BUILD_SHARED)
+		add_executable(test_issue1726 test_issue1726.c)
+		target_link_libraries(test_issue1726 paho-mqtt3as ${LIBS_SYSTEM})
+
+		add_executable(test_issue1726-sync test_issue1726.c)
+		target_compile_definitions(test_issue1726-sync PRIVATE ISSUE1726_SYNC)
+		target_link_libraries(test_issue1726-sync paho-mqtt3cs ${LIBS_SYSTEM})
+
+		add_test(
+			NAME test_issue1726-1-async-ssl-ctx-new-failure
+			COMMAND "test_issue1726" "--test_no" "1"
+		)
+
+		add_test(
+			NAME test_issue1726-1-sync-ssl-ctx-new-failure
+			COMMAND "test_issue1726-sync" "--test_no" "1"
+		)
+
+		set_tests_properties(
+			test_issue1726-1-async-ssl-ctx-new-failure
+			test_issue1726-1-sync-ssl-ctx-new-failure
+			PROPERTIES SKIP_RETURN_CODE 77
+		)
+	endif()
+endif()
+
 # Issue 1617: an acknowledgement which does not fit the message it is for
 if(PAHO_BUILD_STATIC)
 	add_executable(test_issue1617-static test_issue1617.c)

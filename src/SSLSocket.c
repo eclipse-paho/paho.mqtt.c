@@ -25,6 +25,7 @@
  *    Ian Craggs - fix for bug #480363, issue 13
  *    Ian Craggs - SNI support
  *    Ian Craggs - fix for issues #155, #160
+ *    Ian Craggs - report a failed SSL_CTX_new() as a failure, from the report in PR #1726
  *******************************************************************************/
 
 /**
@@ -105,22 +106,30 @@ static int SSLSocket_error(char* aString, SSL* ssl, SOCKET sock, int rc, int (*c
     int error;
 
     FUNC_ENTRY;
+    /* Without an SSL object, the error is the first one in this thread's OpenSSL error queue.
+     * Only look at it: taking it off the queue would stop ERR_print_errors_cb() reporting it. */
     if (ssl)
         error = SSL_get_error(ssl, rc);
     else
-        error = ERR_get_error();
+        error = (int)ERR_peek_error();
     if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
     {
 		Log(TRACE_MIN, -1, "SSLSocket error WANT_READ/WANT_WRITE");
     }
     else
     {
-        static char buf[120];
+        char buf[120] = "";
+        unsigned long first = ERR_peek_error();
 
+        if (first != 0)
+            ERR_error_string_n(first, buf, sizeof(buf));
         if (strcmp(aString, "shutdown") != 0)
         	Log(TRACE_MIN, -1, "SSLSocket error %s(%d) in %s for socket %d rc %d errno %d %s\n", buf, error, aString, sock, rc, errno, strerror(errno));
         if (cb)
             ERR_print_errors_cb(cb, u);
+        /* The errors have been reported, so empty the queue. An error left on it would be taken
+         * by a later SSL_get_error() on this thread to be the result of an unrelated call. */
+        ERR_clear_error();
 		if (error == SSL_ERROR_SSL || error == SSL_ERROR_SYSCALL)
 			error = SSL_FATAL;
     }
@@ -595,6 +604,7 @@ int SSLSocket_createContext(networkHandles* net, MQTTClient_SSLOptions* opts)
 				SSLSocket_error("SSL_CTX_new", NULL, net->socket, rc, opts->ssl_error_cb, opts->ssl_error_context);
 			else
 				SSLSocket_error("SSL_CTX_new", NULL, net->socket, rc, NULL, NULL);
+			rc = 0; /* there is no SSL context, so the caller must not go on to use it */
 			goto exit;
 		}
 	}
