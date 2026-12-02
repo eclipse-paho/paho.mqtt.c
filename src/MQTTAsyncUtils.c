@@ -2238,9 +2238,9 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 		MQTTPacket* pack = NULL;
 
 		MQTTAsync_unlock_mutex(mqttasync_mutex);
-		Log(TRACE_PROTOCOL, -1, "MQTTAsync_cycle call timeout %lu", timeout);
+		Log(TRACE_MINIMUM, -1, "MQTTAsync_cycle call timeout %lu", timeout);
 		pack = MQTTAsync_cycle(&sock, timeout, &rc);
-		Log(TRACE_PROTOCOL, -1, "MQTTAsync_cycle returns pack %p, sock %d, timeout %lu, rc %d", pack, sock, timeout, rc);
+		Log(TRACE_MINIMUM, -1, "MQTTAsync_cycle returns pack %p, sock %d, timeout %lu, rc %d", pack, sock, timeout, rc);
 		MQTTAsync_lock_mutex(mqttasync_mutex);
 		if (MQTTAsync_tostop)
 			break;
@@ -3203,7 +3203,11 @@ static int MQTTAsync_connecting(MQTTAsyncs* m)
 	}
 
 exit:
-	if ((rc != 0 && rc != TCPSOCKET_INTERRUPTED && (m->c->connect_state != SSL_IN_PROGRESS && m->c->connect_state != WEBSOCKET_IN_PROGRESS)) || (rc == SSL_FATAL))
+	/* SOCKET_ERROR while waiting for the websocket upgrade is a real failure
+	 * (the connection was closed, or the upgrade request or response failed),
+	 * so fail the connect now instead of waiting for the connect timeout. */
+	if ((rc != 0 && rc != TCPSOCKET_INTERRUPTED && (m->c->connect_state != SSL_IN_PROGRESS && m->c->connect_state != WEBSOCKET_IN_PROGRESS)) || (rc == SSL_FATAL) ||
+		(rc == SOCKET_ERROR && m->c->connect_state == WEBSOCKET_IN_PROGRESS))
 		nextOrClose(m, MQTTASYNC_FAILURE, "TCP/TLS connect failure", 0);
 
 	FUNC_EXIT_RC(rc);
