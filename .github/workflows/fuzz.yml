@@ -1,0 +1,54 @@
+name: "Fuzzing (ClusterFuzzLite)"
+
+# Builds the fuzz targets in test/fuzz with the OSS-Fuzz toolchain and images, through
+# ClusterFuzzLite (the build is defined in .clusterfuzzlite/), then fuzzes them.
+#
+# Run on request only:
+#  - from the Actions tab ("Run workflow"), or with
+#      gh workflow run fuzz.yml --ref <branch> -f sanitizer=all -f fuzz_seconds=1800
+#    GitHub only offers this once this file is on the default branch;
+#  - or by pushing a branch named fuzz/<anything>, which fuzzes that branch with
+#    the defaults below.
+#
+# Any crash fails the job. The crashing input and the stack trace are in the job log,
+# and the input is uploaded as an artifact. The corpus is kept between runs as an artifact.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sanitizer:
+        description: "Sanitizer to build and fuzz with"
+        type: choice
+        options: [address, undefined, memory, all]
+        default: address
+      fuzz_seconds:
+        description: "Fuzzing time for each sanitizer, in seconds, shared between the targets"
+        type: number
+        default: 600
+  push:
+    branches: ['fuzz/**']
+
+permissions: read-all
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.sanitizer }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: ${{ fromJSON((inputs.sanitizer || 'address') == 'all' && '["address","undefined","memory"]' || format('["{0}"]', inputs.sanitizer || 'address')) }}
+    steps:
+      - name: Build fuzzers (${{ matrix.sanitizer }})
+        uses: google/clusterfuzzlite/actions/build_fuzzers@v1
+        with:
+          language: c
+          sanitizer: ${{ matrix.sanitizer }}
+      - name: Run fuzzers (${{ matrix.sanitizer }})
+        uses: google/clusterfuzzlite/actions/run_fuzzers@v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          language: c
+          mode: batch
+          sanitizer: ${{ matrix.sanitizer }}
+          fuzz-seconds: ${{ inputs.fuzz_seconds || 600 }}
