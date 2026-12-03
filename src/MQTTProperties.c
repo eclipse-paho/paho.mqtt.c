@@ -10,8 +10,16 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
+ *    Ian Craggs - bound each property by the property length, found by fuzzing
  *******************************************************************************/
 
 #include "MQTTProperties.h"
@@ -344,9 +352,10 @@ int MQTTProperties_read(MQTTProperties *properties, char **pptr, char *enddata)
   if (enddata - (*pptr) > 0) /* enough length to read the VBI? */
   {
     int proplen = 0;
+    char* endprops = NULL;
 
     rc = MQTTPacket_decodeBuf(*pptr, enddata, (unsigned int*)&remlength);
-    if (rc <= 0 || !is_enough_data(pptr, enddata, remlength))
+    if (rc <= 0 || remlength < 0 || enddata - (*pptr + rc) < remlength) /* the properties must fit after the VBI */
     {
       rc = MQTTPACKET_BUFFER_TOO_SHORT;
       goto exit;
@@ -354,6 +363,9 @@ int MQTTProperties_read(MQTTProperties *properties, char **pptr, char *enddata)
     else
       *pptr += rc;
 
+    /* each property must be within the property length, not just the packet */
+    endprops = *pptr + remlength;
+    rc = MQTTPACKET_BAD;
     properties->length = remlength;
     while (remlength > 0)
     {
@@ -380,7 +392,7 @@ int MQTTProperties_read(MQTTProperties *properties, char **pptr, char *enddata)
         rc = PAHO_MEMORY_ERROR;
         goto exit;
       }
-      if ((proplen = MQTTProperty_read(&properties->array[properties->count], pptr, enddata)) > 0)
+      if ((proplen = MQTTProperty_read(&properties->array[properties->count], pptr, endprops)) > 0)
         remlength -= proplen;
       else
       {
