@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
@@ -17,6 +24,7 @@
  *    Rong Xiang, Ian Craggs - C++ compatibility
  *    Ian Craggs - binary password and will payload
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - free all the properties when a SUBACK or UNSUBACK is rejected, found by fuzzing
  *******************************************************************************/
 
 /**
@@ -353,10 +361,9 @@ void* MQTTPacket_suback(int MQTTVersion, unsigned char aHeader, char* data, size
 		newint = malloc(sizeof(unsigned int));
 		if (newint == NULL)
 		{
-			if (pack->properties.array)
-				free(pack->properties.array);
-			if (pack)
-				free(pack);
+			MQTTProperties_free(&pack->properties);
+			ListFree(pack->qoss);
+			free(pack);
 			pack = NULL; /* signal protocol error */
 			goto exit;
 		}
@@ -365,8 +372,7 @@ void* MQTTPacket_suback(int MQTTVersion, unsigned char aHeader, char* data, size
 	}
 	if (pack->qoss->count == 0)
 	{
-		if (MQTTVersion >= MQTTVERSION_5 && pack->properties.array)
-			free(pack->properties.array);
+		MQTTProperties_free(&pack->properties);
 		ListFree(pack->qoss);
 		free(pack);
 		pack = NULL;
@@ -475,10 +481,9 @@ void* MQTTPacket_unsuback(int MQTTVersion, unsigned char aHeader, char* data, si
 			newrc = malloc(sizeof(enum MQTTReasonCodes));
 			if (newrc == NULL)
 			{
-				if (pack->properties.array)
-					free(pack->properties.array);
-				if (pack)
-					free(pack);
+				MQTTProperties_free(&pack->properties);
+				ListFree(pack->reasonCodes);
+				free(pack);
 				pack = NULL; /* signal protocol error */
 				goto exit;
 			}
@@ -488,10 +493,8 @@ void* MQTTPacket_unsuback(int MQTTVersion, unsigned char aHeader, char* data, si
 		if (pack->reasonCodes->count == 0)
 		{
 			ListFree(pack->reasonCodes);
-			if (pack->properties.array)
-				free(pack->properties.array);
-			if (pack)
-				free(pack);
+			MQTTProperties_free(&pack->properties);
+			free(pack);
 			pack = NULL;
 		}
 	}

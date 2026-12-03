@@ -10,12 +10,20 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - fix for issue 453
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - fix overflow in readInt4 and topic leaks in MQTTPacket_publish, found by fuzzing
  *******************************************************************************/
 
 /**
@@ -576,6 +584,7 @@ void* MQTTPacket_publish(int MQTTVersion, unsigned char aHeader, char* data, siz
 	{
 		if (enddata - curdata < 2)  /* Is there enough data for the msgid? */
 		{
+			free(pack->topic);
 			free(pack);
 			pack = NULL;
 			goto exit;
@@ -592,8 +601,8 @@ void* MQTTPacket_publish(int MQTTVersion, unsigned char aHeader, char* data, siz
 		{
 			if (pack->properties.array)
 				free(pack->properties.array);
-			if (pack)
-				free(pack);
+			free(pack->topic);
+			free(pack);
 			pack = NULL; /* signal protocol error */
 			goto exit;
 		}
@@ -993,7 +1002,7 @@ void writeInt4(char** pptr, unsigned int anInt)
 unsigned int readInt4(char** pptr)
 {
 	unsigned char* ptr = (unsigned char*)*pptr;
-	unsigned int value = 16777216*(*ptr) + 65536*(*(ptr+1)) + 256*(*(ptr+2)) + (*(ptr+3));
+	unsigned int value = ((unsigned int)ptr[0] << 24) + ((unsigned int)ptr[1] << 16) + ((unsigned int)ptr[2] << 8) + ptr[3];
 	*pptr += 4;
 	return value;
 }
