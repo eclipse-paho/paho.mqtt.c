@@ -19,6 +19,7 @@
  *
  * Contributors:
  *.  Ian Craggs - initial implementation and documentation
+ *    Ian Craggs - tests for received acks, including MQTT 5 AUTH
  *******************************************************************************/
 
 /**
@@ -1029,6 +1030,90 @@ static void test_mqtt_properties(void)
 
 
 /* ---------------------------------------------------------------------- */
+/* Received acknowledgement packets: MQTTPacket_ack */
+/* ---------------------------------------------------------------------- */
+
+static Ack* parse_ack(int MQTTVersion, int type, const char* bytes, size_t len)
+{
+	Header header;
+	char* buf = malloc(len ? len : 1);
+	Ack* ack;
+
+	memcpy(buf, bytes, len);
+	header.byte = 0;
+	header.bits.type = type;
+	if (type == PUBREL)
+		header.bits.qos = 1;
+	ack = MQTTPacket_ack(MQTTVersion, header.byte, buf, len);
+	free(buf);
+	return ack;
+}
+
+/* An MQTT 5 AUTH packet, like DISCONNECT, has no packet identifier: just an optional
+ * reason code, then optional properties. It was parsed as if it had one, so its reason
+ * code and properties were read from the wrong place. The other acks are checked too,
+ * as they share the code. */
+static void test_ack_packets(void)
+{
+	/* AUTH: continue authentication (0x18), with authentication method "SCRM" and data "xy" */
+	static const char auth[] = {0x18, 0x0c, 0x15, 0x00, 0x04, 'S', 'C', 'R', 'M', 0x16, 0x00, 0x02, 'x', 'y'};
+	/* PUBACK: msgid 0x1234, no matching subscribers (0x10), reason string "no" */
+	static const char puback[] = {0x12, 0x34, 0x10, 0x05, 0x1f, 0x00, 0x02, 'n', 'o'};
+	/* DISCONNECT: server shutting down (0x8b), with no properties */
+	static const char disconnect[] = {(char)0x8b, 0x00};
+	Ack* ack;
+
+	ack = parse_ack(MQTTVERSION_5, AUTH, auth, sizeof(auth));
+	TEST_EXPECT("auth parsed", ack != NULL);
+	if (ack)
+	{
+		TEST_EXPECT("auth has no msgid", ack->msgId == 0);
+		TEST_EXPECT("auth reason code", ack->rc == MQTTREASONCODE_CONTINUE_AUTHENTICATION);
+		TEST_EXPECT("auth property count", ack->properties.count == 2);
+		TEST_EXPECT("auth method", MQTTProperties_hasProperty(&ack->properties, MQTTPROPERTY_CODE_AUTHENTICATION_METHOD));
+		TEST_EXPECT("auth data", MQTTProperties_hasProperty(&ack->properties, MQTTPROPERTY_CODE_AUTHENTICATION_DATA));
+		MQTTPacket_freeAck(ack);
+	}
+
+	/* a remaining length of 0 means success, and 1 is the reason code alone */
+	ack = parse_ack(MQTTVERSION_5, AUTH, auth, 0);
+	TEST_EXPECT("auth empty parsed", ack != NULL && ack->rc == MQTTREASONCODE_SUCCESS && ack->properties.count == 0);
+	if (ack)
+		MQTTPacket_freeAck(ack);
+	ack = parse_ack(MQTTVERSION_5, AUTH, auth, 1);
+	TEST_EXPECT("auth reason code only", ack != NULL && ack->rc == MQTTREASONCODE_CONTINUE_AUTHENTICATION && ack->properties.count == 0);
+	if (ack)
+		MQTTPacket_freeAck(ack);
+
+	ack = parse_ack(MQTTVERSION_5, PUBACK, puback, sizeof(puback));
+	TEST_EXPECT("puback parsed", ack != NULL);
+	if (ack)
+	{
+		TEST_EXPECT("puback msgid", ack->msgId == 0x1234);
+		TEST_EXPECT("puback reason code", ack->rc == MQTTREASONCODE_NO_MATCHING_SUBSCRIBERS);
+		TEST_EXPECT("puback reason string", ack->properties.count == 1 &&
+			MQTTProperties_hasProperty(&ack->properties, MQTTPROPERTY_CODE_REASON_STRING));
+		MQTTPacket_freeAck(ack);
+	}
+	ack = parse_ack(MQTTVERSION_5, PUBACK, puback, 2); /* msgid only: success */
+	TEST_EXPECT("puback msgid only", ack != NULL && ack->msgId == 0x1234 && ack->rc == MQTTREASONCODE_SUCCESS);
+	if (ack)
+		MQTTPacket_freeAck(ack);
+	ack = parse_ack(MQTTVERSION_5, PUBREL, puback, 1); /* too short for the msgid */
+	TEST_EXPECT("pubrel too short rejected", ack == NULL);
+	ack = parse_ack(MQTTVERSION_3_1_1, PUBCOMP, puback, 2);
+	TEST_EXPECT("mqtt 3.1.1 pubcomp", ack != NULL && ack->msgId == 0x1234);
+	if (ack)
+		MQTTPacket_freeAck(ack);
+
+	ack = parse_ack(MQTTVERSION_5, DISCONNECT, disconnect, sizeof(disconnect));
+	TEST_EXPECT("disconnect parsed", ack != NULL && ack->rc == MQTTREASONCODE_SERVER_SHUTTING_DOWN && ack->properties.count == 0);
+	if (ack)
+		MQTTPacket_freeAck(ack);
+}
+
+
+/* ---------------------------------------------------------------------- */
 /* Log trace queue */
 /* ---------------------------------------------------------------------- */
 
@@ -1102,6 +1187,7 @@ int main(int argc, char** argv)
 	test_proxy();
 	test_utf8();
 	test_mqtt_properties();
+	test_ack_packets();
 #if !defined(_WIN32)
 	test_websocket_upgrade_fragmented();
 #endif
