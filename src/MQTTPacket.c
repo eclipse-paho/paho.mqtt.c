@@ -24,6 +24,7 @@
  *    Ian Craggs - fix for issue 453
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - fix overflow in readInt4 and topic leaks in MQTTPacket_publish, found by fuzzing
+ *    Ian Craggs - an MQTT 5 AUTH packet has no packet identifier
  *******************************************************************************/
 
 /**
@@ -806,6 +807,7 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 	Ack* pack = NULL;
 	char* curdata = data;
 	char* enddata = &data[datalen];
+	size_t msgidlen = 0; /* length of the packet identifier: DISCONNECT and AUTH have none */
 
 	FUNC_ENTRY;
 	if ((pack = malloc(sizeof(Ack))) == NULL)
@@ -813,7 +815,7 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 	memset(pack, 0, sizeof(Ack));
 	pack->MQTTVersion = MQTTVersion;
 	pack->header.byte = aHeader;
-	if (pack->header.bits.type != DISCONNECT)
+	if (pack->header.bits.type != DISCONNECT && pack->header.bits.type != AUTH)
 	{
 		if (enddata - curdata < 2)  /* Is there enough data for the msgid? */
 		{
@@ -822,6 +824,7 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 			goto exit;
 		}
 		pack->msgId = readInt(&curdata);
+		msgidlen = 2;
 	}
 	if (MQTTVersion >= MQTTVERSION_5)
 	{
@@ -830,11 +833,11 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 		pack->rc = MQTTREASONCODE_SUCCESS;
 		pack->properties = props;
 
-		/* disconnect has no msgid */
-		if (datalen > 2 || (pack->header.bits.type == DISCONNECT && datalen > 0))
+		/* the reason code and the properties are both optional, if the remaining length allows */
+		if (datalen > msgidlen)
 			pack->rc = readChar(&curdata); /* reason code */
 
-		if (datalen > 3 || (pack->header.bits.type == DISCONNECT && datalen > 1))
+		if (datalen > msgidlen + 1)
 		{
 			if (MQTTProperties_read(&pack->properties, &curdata, enddata) != 1)
 			{
