@@ -380,11 +380,38 @@ static void MQTTClient_writeComplete(SOCKET socket, int rc);
 static void MQTTClient_writeContinue(SOCKET socket);
 
 
+/**
+ * Free a client that MQTTClient_createWithOptions failed to complete, once it is no longer
+ * in the handles and bstate->clients lists.
+ */
+static void MQTTClient_freeUnpublished(MQTTClients* m)
+{
+	if (m->c)
+	{
+		/* the persistence store may have restored messages into the client's lists */
+		MQTTProtocol_freeClient(m->c);
+		free(m->c);
+	}
+	if (m->serverURI)
+		free(m->serverURI);
+	if (m->connect_evt)
+		Thread_destroy_evt(m->connect_evt);
+	if (m->connack_evt)
+		Thread_destroy_evt(m->connack_evt);
+	if (m->suback_evt)
+		Thread_destroy_evt(m->suback_evt);
+	if (m->unsuback_evt)
+		Thread_destroy_evt(m->unsuback_evt);
+	free(m);
+}
+
+
 int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, const char* clientId,
 		int persistence_type, void* persistence_context, MQTTClient_createOptions* options)
 {
 	int rc = 0;
 	MQTTClients *m = NULL;
+	int published = 0;
 
 #if (defined(_WIN32)) && defined(PAHO_MQTT_STATIC)
 	/* intializes mutexes once.  Must come before FUNC_ENTRY */
@@ -462,7 +489,6 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
-	*handle = m;
 	memset(m, '\0', sizeof(MQTTClients));
 	m->commandTimeout = 10000L;
 	if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
@@ -522,12 +548,14 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		m->unixsock = 1;
 	}
 #endif
-	m->serverURI = MQTTStrdup(serverURI);
-	ListAppend(handles, m, sizeof(MQTTClients));
+	if ((m->serverURI = MQTTStrdup(serverURI)) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 
 	if ((m->c = malloc(sizeof(Clients))) == NULL)
 	{
-		ListRemove(handles, m);
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
@@ -539,11 +567,33 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 	m->c->messageQueue = ListInitialize();
 	m->c->outboundQueue = ListInitialize();
 	m->c->clientID = MQTTStrdup(clientId);
-	// TODO (fmp): None of these events are being checked for failure
+	if (m->c->outboundMsgs == NULL || m->c->inboundMsgs == NULL || m->c->messageQueue == NULL ||
+			m->c->outboundQueue == NULL || m->c->clientID == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 	m->connect_evt = Thread_create_evt(&rc);
 	m->connack_evt = Thread_create_evt(&rc);
 	m->suback_evt = Thread_create_evt(&rc);
 	m->unsuback_evt = Thread_create_evt(&rc);
+	if (m->connect_evt == NULL || m->connack_evt == NULL || m->suback_evt == NULL || m->unsuback_evt == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+
+	if (ListAppend(handles, m, sizeof(MQTTClients)) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+	if (ListAppend(bstate->clients, m->c, sizeof(Clients) + 3*sizeof(List)) == NULL)
+	{
+		ListDetach(handles, m);
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 
 #if !defined(NO_PERSISTENCE)
 	rc = MQTTPersistence_create(&(m->c->persistence), persistence_type, persistence_context);
@@ -552,11 +602,23 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		rc = MQTTPersistence_initialize(m->c, m->serverURI);
 		if (rc == 0)
 			MQTTPersistence_restoreMessageQueue(m->c);
+		else if (m->c->phandle || persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
+			MQTTPersistence_close(m->c); /* the store was opened; the default pclose accepts a NULL handle */
+	}
+	if (rc != 0)
+	{
+		/* the handle is only valid after a successful return, so the caller can't destroy this client */
+		ListDetach(bstate->clients, m->c);
+		ListDetach(handles, m);
+		goto exit;
 	}
 #endif
-	ListAppend(bstate->clients, m->c, sizeof(Clients) + 3*sizeof(List));
+	*handle = m;
+	published = 1;
 
 exit:
+	if (m && !published)
+		MQTTClient_freeUnpublished(m);
 	Paho_thread_unlock_mutex(mqttclient_mutex);
 nounlock_exit:
 	FUNC_EXIT_RC(rc);

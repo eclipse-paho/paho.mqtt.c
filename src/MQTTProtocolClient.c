@@ -1043,13 +1043,19 @@ void MQTTProtocol_retry(START_TIME_TYPE now, int doRetry, int regardless)
 void MQTTProtocol_freeClient(Clients* client)
 {
 	FUNC_ENTRY;
-	/* free up pending message lists here, and any other allocated data */
-	MQTTProtocol_freeMessageList(client->outboundMsgs);
-	MQTTProtocol_freeMessageList(client->inboundMsgs);
-	ListFree(client->messageQueue);
-	ListFree(client->outboundQueue);
-	free(client->clientID);
-        client->clientID = NULL;
+	/* free up pending message lists here, and any other allocated data. The lists and the
+	 * client ID may be missing if the client couldn't be created completely. */
+	if (client->outboundMsgs)
+		MQTTProtocol_freeMessageList(client->outboundMsgs);
+	if (client->inboundMsgs)
+		MQTTProtocol_freeMessageList(client->inboundMsgs);
+	if (client->messageQueue)
+		ListFree(client->messageQueue);
+	if (client->outboundQueue)
+		ListFree(client->outboundQueue);
+	if (client->clientID)
+		free(client->clientID);
+	client->clientID = NULL;
 	if (client->will)
 	{
 		free(client->will->payload);
