@@ -455,6 +455,12 @@ int MQTTProtocol_handlePublishes(void* pack, SOCKET sock)
 			Protocol_processPublication(&publish1, client, 1);
 			ListRemove(&(state.publications), m->publish);
 			m->publish = NULL;
+		} else if (m->MQTTVersion >= MQTTVERSION_5)
+		{	/* duplicate of a message already delivered, so the topic and payload aren't needed for pubrel.
+			   The payload is still in the packet buffer, so only the topic needs freeing */
+			free(m->publish->topic);
+			ListRemove(&(state.publications), m->publish);
+			m->publish = NULL;
 		} else
 		{	/* allocate and copy payload data as it's needed for pubrel.
 		       For other cases, it's done in Protocol_processPublication */
