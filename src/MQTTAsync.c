@@ -306,16 +306,7 @@ static void MQTTAsync_freeUnpublished(MQTTAsyncs* m)
 {
 	if (m->c)
 	{
-		if (m->c->outboundMsgs)
-			ListFree(m->c->outboundMsgs);
-		if (m->c->inboundMsgs)
-			ListFree(m->c->inboundMsgs);
-		if (m->c->messageQueue)
-			ListFree(m->c->messageQueue);
-		if (m->c->outboundQueue)
-			ListFree(m->c->outboundQueue);
-		if (m->c->clientID)
-			free(m->c->clientID);
+		MQTTProtocol_freeClient(m->c);
 		free(m->c);
 	}
 	if (m->responses)
