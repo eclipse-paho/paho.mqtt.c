@@ -78,19 +78,9 @@
 
 #if defined(OPENSSL)
 #include <openssl/ssl.h>
-#else
-#define URI_SSL   "ssl://"
-#define URI_TLS   "tls://"
-#define URI_MQTTS "mqtts://"
 #endif
 
 #include "OsWrapper.h"
-
-#define URI_TCP  "tcp://"
-#define URI_MQTT "mqtt://"
-#define URI_WS   "ws://"
-#define URI_WSS  "wss://"
-#define URI_UNIX "unix://"
 
 #include "VersionInfo.h"
 #include "WebSocket.h"
@@ -310,6 +300,7 @@ typedef struct
 	int ssl;
 #endif
 	int websocket;
+	MQTTClientOptions_transport serverURITransport; /* the transport of serverURI, which connect uses without serverURIs */
 	Clients* c;
 	MQTTClient_connectionLost* cl;
 	MQTTClient_messageArrived* ma;
@@ -406,12 +397,26 @@ static void MQTTClient_freeUnpublished(MQTTClients* m)
 }
 
 
+/**
+ * Set the transport of the next connection, from the scheme of the server URI to connect to.
+ */
+static void MQTTClient_setTransport(MQTTClients* m, const MQTTClientOptions_transport* transport)
+{
+#if defined(OPENSSL)
+	m->ssl = transport->ssl;
+#endif
+	m->websocket = transport->websocket;
+	m->unixsock = transport->unixsock;
+}
+
+
 int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, const char* clientId,
 		int persistence_type, void* persistence_context, MQTTClient_createOptions* options)
 {
 	int rc = 0;
 	MQTTClients *m = NULL;
 	int published = 0;
+	MQTTClientOptions_transport transport;
 
 #if (defined(_WIN32)) && defined(PAHO_MQTT_STATIC)
 	/* intializes mutexes once.  Must come before FUNC_ENTRY */
@@ -439,25 +444,10 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		goto exit;
 	}
 
-	if (strstr(serverURI, "://") != NULL)
+	if ((serverURI = MQTTClientOptions_parseURIScheme(serverURI, &transport)) == NULL)
 	{
-		if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) != 0
-		 && strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) != 0
-		 && strncmp(URI_WS, serverURI, strlen(URI_WS)) != 0
-#if defined(OPENSSL)
-         && strncmp(URI_SSL, serverURI, strlen(URI_SSL)) != 0
-		 && strncmp(URI_TLS, serverURI, strlen(URI_TLS)) != 0
-         && strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) != 0
-		 && strncmp(URI_WSS, serverURI, strlen(URI_WSS)) != 0
-#endif
-#if defined(UNIXSOCK)
-		 && strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) != 0
-#endif
-			)
-		{
-			rc = MQTTCLIENT_BAD_PROTOCOL;
-			goto exit;
-		}
+		rc = MQTTCLIENT_BAD_PROTOCOL;
+		goto exit;
 	}
 
 	if (options && (strncmp(options->struct_id, "MQCO", 4) != 0 || options->struct_version != 0))
@@ -491,63 +481,8 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 	}
 	memset(m, '\0', sizeof(MQTTClients));
 	m->commandTimeout = 10000L;
-	if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-		serverURI += strlen(URI_TCP);
-	else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-		serverURI += strlen(URI_MQTT);
-	else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-	{
-		serverURI += strlen(URI_WS);
-		m->websocket = 1;
-	}
-	else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_SSL);
-		m->ssl = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-	else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_TLS);
-		m->ssl = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-	else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_MQTTS);
-		m->ssl = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-	else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_WSS);
-		m->ssl = 1;
-		m->websocket = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-#if defined(UNIXSOCK)
-	else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-	{
-		serverURI += strlen(URI_UNIX);
-		m->unixsock = 1;
-	}
-#endif
+	m->serverURITransport = transport;
+	MQTTClient_setTransport(m, &transport);
 	if ((m->serverURI = MQTTStrdup(serverURI)) == NULL)
 	{
 		rc = PAHO_MEMORY_ERROR;
@@ -1858,12 +1793,15 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 	}
 
 #if defined(OPENSSL)
-	if (m->ssl && options->ssl == NULL)
+	if (m->serverURITransport.ssl && options->ssl == NULL)
 	{
 		rc.reasonCode = MQTTCLIENT_NULL_PARAMETER;
 		goto exit;
 	}
 #endif
+	if (options->struct_version >= 2 && (rc.reasonCode = MQTTClientOptions_checkServerURIs(options->serverURIs,
+			options->serverURIcount, options->ssl != NULL)) != MQTTCLIENT_SUCCESS)
+		goto exit;
 
 	if (options->will) /* check validity of will options structure */
 	{
@@ -1935,6 +1873,7 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 			rc.reasonCode = MQTTCLIENT_NULL_PARAMETER;
 			goto exit;
 		}
+		MQTTClient_setTransport(m, &m->serverURITransport);
 		rc = MQTTClient_connectURI(handle, options, m->serverURI, connectProperties, willProperties);
 	}
 	else
@@ -1943,47 +1882,10 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 
 		for (i = 0; i < options->serverURIcount; ++i)
 		{
-			char* serverURI = options->serverURIs[i];
+			MQTTClientOptions_transport transport;
+			const char* serverURI = MQTTClientOptions_parseURIScheme(options->serverURIs[i], &transport);
 
-			if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-				serverURI += strlen(URI_TCP);
-			else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-				serverURI += strlen(URI_MQTT);
-			else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-			{
-				serverURI += strlen(URI_WS);
-				m->websocket = 1;
-			}
-#if defined(OPENSSL)
-			else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-			{
-				serverURI += strlen(URI_SSL);
-				m->ssl = 1;
-			}
-			else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-			{
-				serverURI += strlen(URI_TLS);
-				m->ssl = 1;
-			}
-			else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-			{
-				serverURI += strlen(URI_MQTTS);
-				m->ssl = 1;
-			}
-			else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-			{
-				serverURI += strlen(URI_WSS);
-				m->ssl = 1;
-				m->websocket = 1;
-			}
-#endif
-#if defined(UNIXSOCK)
-			else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-			{
-				serverURI += strlen(URI_UNIX);
-				m->unixsock = 1;
-			}
-#endif
+			MQTTClient_setTransport(m, &transport);
 			rc = MQTTClient_connectURI(handle, options, serverURI, connectProperties, willProperties);
 			if (rc.reasonCode == MQTTREASONCODE_SUCCESS)
 				break;

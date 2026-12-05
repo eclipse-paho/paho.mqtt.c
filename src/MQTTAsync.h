@@ -1339,7 +1339,9 @@ typedef struct
       * which the client will connect. Each string takes the form <i>protocol://host:port</i>.
       * <i>protocol</i> must be <i>tcp</i>, <i>ssl</i>, <i>tls</i>, <i>ws</i> or <i>wss</i>.
       * The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library
-      * is linked with.
+      * is linked with. MQTTAsync_connect() returns ::MQTTASYNC_BAD_PROTOCOL if a protocol isn't
+      * supported, and ::MQTTASYNC_NULL_PARAMETER if a TLS URI is given without #ssl.
+      * Each server is connected to with the transport of its own protocol.
       * For <i>host</i>, you can
       * specify either an IP address or a domain name. For instance, to connect to
       * a server running on the local machines with the default MQTT port, specify

@@ -16,10 +16,10 @@
 
 /**
  * @file
- * \brief Copying of application supplied client options into library-owned memory
+ * \brief Checking and copying of application supplied client options
  *
- * The SSL options of MQTTClient and MQTTAsync have the same layout, so both
- * clients share these functions.
+ * The options of MQTTClient and MQTTAsync have the same layout and error codes, so
+ * both clients share these functions.
  */
 
 #include <stdlib.h>
@@ -30,6 +30,105 @@
 #include "StackTrace.h"
 
 #include "Heap.h" /* must always be the last header as malloc, free are redefined */
+
+#define URI_TCP   "tcp://"
+#define URI_MQTT  "mqtt://"
+#define URI_WS    "ws://"
+#define URI_WSS   "wss://"
+#define URI_SSL   "ssl://"
+#define URI_TLS   "tls://"
+#define URI_MQTTS "mqtts://"
+#define URI_UNIX  "unix://"
+
+
+/**
+ * Find the transport selected by the scheme of a server URI.
+ * @param uri the server URI, with or without a scheme
+ * @param transport set to the transport of the URI: all fields are set, so none is
+ * left over from another URI
+ * @return the URI after its scheme, the URI itself if it has none, or NULL if this
+ * build doesn't support the scheme
+ */
+const char* MQTTClientOptions_parseURIScheme(const char* uri, MQTTClientOptions_transport* transport)
+{
+	static const struct
+	{
+		const char* scheme;
+		MQTTClientOptions_transport transport;
+	} schemes[] =
+	{
+		{URI_TCP, {0, 0, 0}},
+		{URI_MQTT, {0, 0, 0}},
+		{URI_WS, {0, 1, 0}},
+#if defined(OPENSSL)
+		{URI_SSL, {1, 0, 0}},
+		{URI_TLS, {1, 0, 0}},
+		{URI_MQTTS, {1, 0, 0}},
+		{URI_WSS, {1, 1, 0}},
+#endif
+#if defined(UNIXSOCK)
+		{URI_UNIX, {0, 0, 1}},
+#endif
+	};
+	const char* rc = NULL;
+	size_t i;
+
+	FUNC_ENTRY;
+	memset(transport, '\0', sizeof(MQTTClientOptions_transport));
+	if (strstr(uri, "://") == NULL)
+		rc = uri;
+	else
+	{
+		for (i = 0; i < sizeof(schemes) / sizeof(schemes[0]); ++i)
+		{
+			size_t len = strlen(schemes[i].scheme);
+
+			if (strncmp(schemes[i].scheme, uri, len) == 0)
+			{
+				*transport = schemes[i].transport;
+				rc = uri + len;
+				break;
+			}
+		}
+	}
+	FUNC_EXIT;
+	return rc;
+}
+
+
+/**
+ * Check the server URIs of the connect options.
+ * @param serverURIs the server URIs
+ * @param count the number of server URIs
+ * @param have_ssl whether the connect options include SSL options
+ * @return MQTTCLIENT_SUCCESS, MQTTCLIENT_BAD_PROTOCOL if a scheme isn't supported, or
+ * MQTTCLIENT_NULL_PARAMETER if a URI needs SSL options which aren't given. MQTTAsync has
+ * the same values.
+ */
+int MQTTClientOptions_checkServerURIs(char* const* serverURIs, int count, int have_ssl)
+{
+	int rc = MQTTCLIENT_SUCCESS;
+	int i;
+
+	FUNC_ENTRY;
+	for (i = 0; i < count; ++i)
+	{
+		MQTTClientOptions_transport transport;
+
+		if (MQTTClientOptions_parseURIScheme(serverURIs[i], &transport) == NULL)
+		{
+			rc = MQTTCLIENT_BAD_PROTOCOL;
+			break;
+		}
+		if (transport.ssl && !have_ssl)
+		{
+			rc = MQTTCLIENT_NULL_PARAMETER;
+			break;
+		}
+	}
+	FUNC_EXIT_RC(rc);
+	return rc;
+}
 
 
 /**

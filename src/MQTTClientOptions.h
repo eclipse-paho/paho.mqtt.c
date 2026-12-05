@@ -20,6 +20,16 @@
 #include "MQTTClient.h"
 #include "Clients.h"
 
+/** The transport selected by the scheme of a server URI */
+typedef struct
+{
+	int ssl;       /**< ssl://, tls://, mqtts:// or wss:// */
+	int websocket; /**< ws:// or wss:// */
+	int unixsock;  /**< unix:// */
+} MQTTClientOptions_transport;
+
+const char* MQTTClientOptions_parseURIScheme(const char* uri, MQTTClientOptions_transport* transport);
+int MQTTClientOptions_checkServerURIs(char* const* serverURIs, int count, int have_ssl);
 int MQTTClientOptions_copyALPN(const unsigned char* protos, unsigned int protos_len, unsigned char** copy);
 int MQTTClientOptions_copySSL(const MQTTClient_SSLOptions* src, MQTTClient_SSLOptions** dest);
 void MQTTClientOptions_freeSSL(MQTTClient_SSLOptions* opts);

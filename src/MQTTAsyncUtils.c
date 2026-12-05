@@ -1457,55 +1457,23 @@ static int MQTTAsync_processCommand(void)
 			rc = 0;
 		else
 		{
-			char* serverURI = command->client->serverURI;
+			const char* serverURI = command->client->serverURI;
 
 			if (command->client->serverURIcount > 0)
 			{
 				if (command->command.details.conn.currentURI < command->client->serverURIcount)
 				{
-					serverURI = command->client->serverURIs[command->command.details.conn.currentURI];
+					MQTTClientOptions_transport transport;
+					char* uri = command->client->serverURIs[command->command.details.conn.currentURI];
 
-					if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-						serverURI += strlen(URI_TCP);
-					else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-						serverURI += strlen(URI_MQTT);
-#if defined(UNIXSOCK)
-					else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-					{
-						serverURI += strlen(URI_UNIX);
-						command->client->unixsock = 1;
-					}
-#endif
-					else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-					{
-						serverURI += strlen(URI_WS);
-						command->client->websocket = 1;
-					}
-#if defined(OPENSSL)
-					else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-					{
-						serverURI += strlen(URI_SSL);
-						command->client->ssl = 1;
-					}
-					else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-					{
-						serverURI += strlen(URI_TLS);
-						command->client->ssl = 1;
-					}
-					else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-					{
-						serverURI += strlen(URI_MQTTS);
-						command->client->ssl = 1;
-					}
-					else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-					{
-						serverURI += strlen(URI_WSS);
-						command->client->ssl = 1;
-						command->client->websocket = 1;
-					}
-#endif
+					/* the schemes were checked by MQTTAsync_connect */
+					if ((serverURI = MQTTClientOptions_parseURIScheme(uri, &transport)) == NULL)
+						serverURI = uri;
+					MQTTAsync_setTransport(command->client, &transport);
 				}
 			}
+			else
+				MQTTAsync_setTransport(command->client, &command->client->serverURITransport);
 
 			if (command->client->c->MQTTVersion == MQTTVERSION_DEFAULT)
 			{
@@ -3080,13 +3048,21 @@ static void MQTTAsync_retry(void)
 }
 
 
+/**
+ * Set the transport of the next connection, from the scheme of the server URI to connect to.
+ */
+void MQTTAsync_setTransport(MQTTAsyncs* m, const MQTTClientOptions_transport* transport)
+{
+	m->ssl = transport->ssl;
+	m->websocket = transport->websocket;
+	m->unixsock = transport->unixsock;
+}
+
+
 static int MQTTAsync_connecting(MQTTAsyncs* m)
 {
 	int rc = -1;
-	char* serverURI = m->serverURI;
-#if defined(OPENSSL)
-	int default_port = MQTT_DEFAULT_PORT;
-#endif
+	const char* serverURI = m->serverURI;
 
 	FUNC_ENTRY;
 
@@ -3103,42 +3079,12 @@ static int MQTTAsync_connecting(MQTTAsyncs* m)
 
 	if (m->serverURIcount > 0)
 	{
-		serverURI = m->serverURIs[m->connect.details.conn.currentURI];
+		MQTTClientOptions_transport transport;
 
-		/* skip URI scheme */
-		if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-			serverURI += strlen(URI_TCP);
-		else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-			serverURI += strlen(URI_MQTT);
-		else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-		{
-			serverURI += strlen(URI_WS);
-#if defined(OPENSSL)
-			default_port = WS_DEFAULT_PORT;
-#endif
-		}
-#if defined(OPENSSL)
-		else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-		{
-			serverURI += strlen(URI_SSL);
-			default_port = SECURE_MQTT_DEFAULT_PORT;
-		}
-		else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-		{
-			serverURI += strlen(URI_TLS);
-			default_port = SECURE_MQTT_DEFAULT_PORT;
-		}
-		else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-		{
-			serverURI += strlen(URI_MQTTS);
-			default_port = SECURE_MQTT_DEFAULT_PORT;
-		}
-		else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-		{
-			serverURI += strlen(URI_WSS);
-			default_port = WSS_DEFAULT_PORT;
-		}
-#endif
+		/* skip the URI scheme; the transport was set when the connect started */
+		serverURI = MQTTClientOptions_parseURIScheme(m->serverURIs[m->connect.details.conn.currentURI], &transport);
+		if (serverURI == NULL)
+			serverURI = m->serverURIs[m->connect.details.conn.currentURI];
 	}
 
 	if (m->c->connect_state == TCP_IN_PROGRESS) /* TCP connect started - check for completion */
@@ -3167,7 +3113,7 @@ static int MQTTAsync_connecting(MQTTAsyncs* m)
 					goto exit;
 			}
 
-			hostname_len = MQTTProtocol_addressPort(serverURI, &port, NULL, default_port);
+			hostname_len = MQTTProtocol_addressPort(serverURI, &port, NULL, MQTT_DEFAULT_PORT);
 			setSocketForSSLrc = SSLSocket_setSocketForSSL(&m->c->net, m->c->sslopts,
 					serverURI, hostname_len);
 

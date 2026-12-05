@@ -19,12 +19,7 @@
 
 #include "MQTTPacket.h"
 #include "Thread.h"
-
-#define URI_TCP  "tcp://"
-#define URI_MQTT "mqtt://"
-#define URI_WS   "ws://"
-#define URI_WSS  "wss://"
-#define URI_UNIX "unix://"
+#include "MQTTClientOptions.h"
 
 enum MQTTAsync_threadStates
 {
@@ -93,6 +88,7 @@ typedef struct MQTTAsync_struct
 	int unixsock;
 	int ssl;
 	int websocket;
+	MQTTClientOptions_transport serverURITransport; /* the transport of serverURI, which connect uses without serverURIs */
 	Clients* c;
 
 	/* "Global", to the client, callback definitions */
@@ -163,6 +159,7 @@ typedef struct
 void MQTTAsync_lock_mutex(mutex_type amutex);
 void MQTTAsync_unlock_mutex(mutex_type amutex);
 void MQTTAsync_terminate(void);
+void MQTTAsync_setTransport(MQTTAsyncs* m, const MQTTClientOptions_transport* transport);
 #if !defined(NO_PERSISTENCE)
 int MQTTAsync_restoreCommands(MQTTAsyncs* client);
 #endif
