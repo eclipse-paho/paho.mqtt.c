@@ -2963,3 +2963,25 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1619" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
+
+# The user and password of an HTTP proxy URL. The test uses POSIX sockets and threads.
+if(NOT WIN32)
+	set(PROXY_AUTH_NAMES "" escape percent-at-end percent-not-hex percent-one-hex)
+
+	foreach(SUFFIX -static "")
+		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+			add_executable(test_proxy_auth${SUFFIX} test_proxy_auth.c)
+			target_link_libraries(test_proxy_auth${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+
+			foreach(TEST_NO 1 2 3 4)
+				list(GET PROXY_AUTH_NAMES ${TEST_NO} TEST_NAME)
+				add_test(
+					NAME test_proxy_auth-${TEST_NO}-${TEST_NAME}${SUFFIX}
+					COMMAND "test_proxy_auth${SUFFIX}" "--test_no" "${TEST_NO}"
+				)
+				# without the fix, the connect never returns
+				set_tests_properties(test_proxy_auth-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 30)
+			endforeach()
+		endif()
+	endforeach()
+endif()
