@@ -794,13 +794,10 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	{
 		m->c->net.httpHeaders = (const MQTTClient_nameValue *) options->httpHeaders;
 	}
-	if (options->struct_version >= 8)
-	{
-		if (options->httpProxy)
-			m->c->httpProxy = MQTTStrdup(options->httpProxy);
-		if (options->httpsProxy)
-			m->c->httpsProxy = MQTTStrdup(options->httpsProxy);
-	}
+	if ((rc = MQTTClientOptions_setProxies(m->c,
+			(options->struct_version >= 8) ? options->httpProxy : NULL,
+			(options->struct_version >= 8) ? options->httpsProxy : NULL)) != MQTTASYNC_SUCCESS)
+		goto exit;
 
 	if (m->c->will)
 	{

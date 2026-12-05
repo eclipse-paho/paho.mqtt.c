@@ -2963,3 +2963,32 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1619" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
+
+# The HTTP proxy settings over several connects of one client. The test uses
+# POSIX sockets and threads. The MQTTAsync test is built into a program of its
+# own, as the MQTTClient and MQTTAsync libraries can't be linked into one.
+if(NOT WIN32)
+	foreach(SUFFIX -static "")
+		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+			add_executable(test_proxy_leak${SUFFIX} test_proxy_leak.c)
+			target_link_libraries(test_proxy_leak${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+
+			add_executable(test_proxy_leak_async${SUFFIX} test_proxy_leak.c)
+			target_link_libraries(test_proxy_leak_async${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+			target_compile_definitions(test_proxy_leak_async${SUFFIX} PRIVATE TEST_ASYNC)
+
+			add_test(
+				NAME test_proxy_leak-1-sync-connect-twice${SUFFIX}
+				COMMAND "test_proxy_leak${SUFFIX}" "--test_no" "1"
+			)
+			add_test(
+				NAME test_proxy_leak-2-async-connect-twice${SUFFIX}
+				COMMAND "test_proxy_leak_async${SUFFIX}" "--test_no" "2"
+			)
+			add_test(
+				NAME test_proxy_leak-3-sync-connect-without-proxy${SUFFIX}
+				COMMAND "test_proxy_leak${SUFFIX}" "--test_no" "3"
+			)
+		endif()
+	endforeach()
+endif()
