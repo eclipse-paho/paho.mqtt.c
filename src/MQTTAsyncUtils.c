@@ -842,13 +842,17 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 		{
 			ListElement* result = ListInsert(MQTTAsync_commands, command, command_size, MQTTAsync_commands->first); /* add to the head of the list */
 			if (result == NULL)
+			{
+				MQTTAsync_freeCommand(command); /* not added to the list, so nothing else will free it */
 				rc = PAHO_MEMORY_ERROR;
+			}
 		}
 	}
 	else
 	{
 		if (ListAppend(MQTTAsync_commands, command, command_size) == NULL)
 		{
+			MQTTAsync_freeCommand(command); /* not added to the list, so nothing else will free it */
 			rc = PAHO_MEMORY_ERROR;
 			goto exit;
 		}
