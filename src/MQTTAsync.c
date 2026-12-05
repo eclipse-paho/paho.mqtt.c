@@ -325,6 +325,7 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 {
 	int rc = 0;
 	MQTTAsyncs *m = NULL;
+	MQTTClientOptions_transport transport;
 	int published = 0;
 
 #if (defined(_WIN32)) && defined(PAHO_MQTT_STATIC)
@@ -352,25 +353,10 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		goto exit;
 	}
 
-	if (strstr(serverURI, "://") != NULL)
+	if ((serverURI = MQTTClientOptions_parseURIScheme(serverURI, &transport)) == NULL)
 	{
-		if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) != 0
-		 && strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) != 0
-#if defined(UNIXSOCK)
-		 && strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) != 0
-#endif
-		 && strncmp(URI_WS, serverURI, strlen(URI_WS)) != 0
-#if defined(OPENSSL)
-		 && strncmp(URI_SSL, serverURI, strlen(URI_SSL)) != 0
-		 && strncmp(URI_TLS, serverURI, strlen(URI_TLS)) != 0
-		 && strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) != 0
-		 && strncmp(URI_WSS, serverURI, strlen(URI_WSS)) != 0
-#endif
-			)
-		{
-			rc = MQTTASYNC_BAD_PROTOCOL;
-			goto exit;
-		}
+		rc = MQTTASYNC_BAD_PROTOCOL;
+		goto exit;
 	}
 
 	if (options && options->maxBufferedMessages <= 0)
@@ -410,45 +396,8 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		goto exit;
 	}
 	memset(m, '\0', sizeof(MQTTAsyncs));
-	if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-		serverURI += strlen(URI_TCP);
-	else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-		serverURI += strlen(URI_MQTT);
-#if defined(UNIXSOCK)
-	else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-	{
-		serverURI += strlen(URI_UNIX);
-		m->unixsock = 1;
-	}
-#endif
-	else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-	{
-		serverURI += strlen(URI_WS);
-		m->websocket = 1;
-	}
-#if defined(OPENSSL)
-	else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-	{
-		serverURI += strlen(URI_SSL);
-		m->ssl = 1;
-	}
-	else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-	{
-		serverURI += strlen(URI_TLS);
-		m->ssl = 1;
-	}
-	else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-	{
-		serverURI += strlen(URI_MQTTS);
-		m->ssl = 1;
-	}
-	else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-	{
-		serverURI += strlen(URI_WSS);
-		m->ssl = 1;
-		m->websocket = 1;
-	}
-#endif
+	m->serverURITransport = transport;
+	MQTTAsync_setTransport(m, &transport);
 	if ((m->serverURI = MQTTStrdup(serverURI)) == NULL)
 	{
 		rc = PAHO_MEMORY_ERROR;
@@ -679,28 +628,15 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 
 #if defined(OPENSSL)
 	/* ssl only exists in version 1 and later structures, serverURIs in version 2 and later */
-	if (m->ssl && (options->struct_version == 0 || options->ssl == NULL))
+	if (m->serverURITransport.ssl && (options->struct_version == 0 || options->ssl == NULL))
 	{
 		rc = MQTTASYNC_NULL_PARAMETER;
 		goto exit;
 	}
-	if (options->struct_version >= 2 && options->ssl == NULL && options->serverURIcount > 0)
-	{
-		int i = 0;
-		for (i = 0; i < options->serverURIcount; i++)
-		{
-			char* serverURI = options->serverURIs[i];
-			if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0 ||
-				strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0 ||
-				strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0 ||
-				strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-			{
-				rc = MQTTASYNC_NULL_PARAMETER;
-				goto exit;
-			}
-		}
-	}
 #endif
+	if (options->struct_version >= 2 && (rc = MQTTClientOptions_checkServerURIs(options->serverURIs,
+			options->serverURIcount, options->ssl != NULL)) != MQTTASYNC_SUCCESS)
+		goto exit;
 
 	if (options->will) /* check validity of will options structure */
 	{
