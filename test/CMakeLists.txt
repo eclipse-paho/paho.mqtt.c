@@ -2963,3 +2963,34 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1619" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
+
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_create_cleanup-static test_create_cleanup.c)
+	target_link_libraries(test_create_cleanup-static paho-mqtt3c-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_create_cleanup-1-persistence-open-fails-static
+		COMMAND "test_create_cleanup-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_create_cleanup-2-persistence-restore-fails-static
+		COMMAND "test_create_cleanup-static" "--test_no" "2"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_create_cleanup test_create_cleanup.c)
+	target_link_libraries(test_create_cleanup paho-mqtt3c ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_create_cleanup-1-persistence-open-fails
+		COMMAND "test_create_cleanup" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_create_cleanup-2-persistence-restore-fails
+		COMMAND "test_create_cleanup" "--test_no" "2"
+	)
+endif()
