@@ -2963,3 +2963,34 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1619" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
+
+# The transport of each server URI in the connect options. The test uses POSIX
+# sockets and threads. It is built for MQTTAsync with TEST_ASYNC, as a program of
+# its own, as the MQTTClient and MQTTAsync libraries can't be linked into one.
+if(NOT WIN32)
+	foreach(SUFFIX -static "")
+		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+			add_executable(test_sync_server_uris${SUFFIX} test_server_uris.c)
+			target_link_libraries(test_sync_server_uris${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+
+			add_executable(test_async_server_uris${SUFFIX} test_server_uris.c)
+			target_link_libraries(test_async_server_uris${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+			target_compile_definitions(test_async_server_uris${SUFFIX} PRIVATE TEST_ASYNC)
+
+			foreach(API sync async)
+				add_test(
+					NAME test_${API}_server_uris-1-ws-fails-then-tcp${SUFFIX}
+					COMMAND "test_${API}_server_uris${SUFFIX}" "--test_no" "1"
+				)
+				add_test(
+					NAME test_${API}_server_uris-2-ws-fails-then-create-uri${SUFFIX}
+					COMMAND "test_${API}_server_uris${SUFFIX}" "--test_no" "2"
+				)
+				add_test(
+					NAME test_${API}_server_uris-3-unknown-scheme${SUFFIX}
+					COMMAND "test_${API}_server_uris${SUFFIX}" "--test_no" "3"
+				)
+			endforeach()
+		endif()
+	endforeach()
+endif()
