@@ -595,13 +595,13 @@ int clearWin32(char *dirname)
 				if (!file)
 				{
 					rc = PAHO_MEMORY_ERROR;
-					goto exit;
+					break;
 				}
 				if (snprintf(file, allocsize, "%s/%s", dirname, FileData.cFileName) >= allocsize)
 				{
 					rc = MQTTCLIENT_PERSISTENCE_ERROR;
 					free(file);
-					goto exit;
+					break;
 				}
 				rc = remove(file);
 				free(file);
@@ -613,8 +613,9 @@ int clearWin32(char *dirname)
 			}
 			if (!FindNextFileA(hDir, &FileData))
 			{
-				if (GetLastError() == ERROR_NO_MORE_FILES)
-					fFinished = 1;
+				if (GetLastError() != ERROR_NO_MORE_FILES)
+					rc = MQTTCLIENT_PERSISTENCE_ERROR;
+				fFinished = 1;
 			}
 		}
 		FindClose(hDir);
@@ -638,11 +639,26 @@ int clearUnix(char *dirname)
 	{
 		while((dir_entry = readdir(dp)) != NULL && rc == 0)
 		{
-			if (lstat(dir_entry->d_name, &stat_info) == 0 && S_ISREG(stat_info.st_mode))
+			size_t allocsize = strlen(dirname)+strlen(dir_entry->d_name)+2;
+			char* file = malloc(allocsize);
+
+			if (!file)
 			{
-				if (remove(dir_entry->d_name) != 0 && errno != ENOENT)
+				rc = PAHO_MEMORY_ERROR;
+				break;
+			}
+			if (snprintf(file, allocsize, "%s/%s", dirname, dir_entry->d_name) >= allocsize)
+			{
+				free(file);
+				rc = MQTTCLIENT_PERSISTENCE_ERROR;
+				break;
+			}
+			if (lstat(file, &stat_info) == 0 && S_ISREG(stat_info.st_mode))
+			{
+				if (remove(file) != 0 && errno != ENOENT)
 					rc = MQTTCLIENT_PERSISTENCE_ERROR;
 			}
+			free(file);
 		}
 		closedir(dp);
 	} else
