@@ -3631,3 +3631,29 @@ if(NOT WIN32)
 		)
 	endif()
 endif()
+
+# The test calls the packet deserialization functions, which the static library has
+if(PAHO_BUILD_STATIC)
+	add_executable(test_malformed_packets-static test_malformed_packets.c)
+	target_link_libraries(test_malformed_packets-static paho-mqtt3c-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_malformed_packets-1-publish-no-packet-id-static
+		COMMAND "test_malformed_packets-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_malformed_packets-2-publish-bad-properties-static
+		COMMAND "test_malformed_packets-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_malformed_packets-3-suback-no-reason-codes-static
+		COMMAND "test_malformed_packets-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_malformed_packets-4-unsuback-no-reason-codes-static
+		COMMAND "test_malformed_packets-static" "--test_no" "4"
+	)
+endif()
