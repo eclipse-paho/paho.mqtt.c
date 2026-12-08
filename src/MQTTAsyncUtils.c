@@ -20,6 +20,8 @@
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
  *    Sven Gambel - add generic proxy support
+ *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, and
+ *                 initialize all the success and failure data passed to callbacks, issue #1744
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -928,7 +930,7 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 						(*(first_publish->command.onFailure))(first_publish->command.context, &data);
 					} else if (first_publish->command.onFailure5)
 					{
-						MQTTAsync_failureData5 data;
+						MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
 
 						data.token = first_publish->command.token;
 						data.code = MQTTASYNC_MAX_BUFFERED_MESSAGES;
@@ -1197,6 +1199,7 @@ void MQTTAsync_writeComplete(SOCKET socket, int rc)
 						{
 							MQTTAsync_successData data;
 
+							memset(&data, '\0', sizeof(data));
 							data.token = command->token;
 							data.alt.pub.destinationName = command->details.pub.destinationName;
 							data.alt.pub.message.payload = command->details.pub.payload;
@@ -1235,7 +1238,7 @@ void MQTTAsync_writeComplete(SOCKET socket, int rc)
 						}
 						else if (command->onFailure5)
 						{
-							MQTTAsync_failureData5 data;
+							MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
 
 							data.token = command->token;
 							data.code = rc;
@@ -1590,6 +1593,7 @@ static int MQTTAsync_processCommand(void)
 				{
 					MQTTAsync_successData data;
 
+					memset(&data, '\0', sizeof(data));
 					data.token = command->command.token;
 					data.alt.pub.destinationName = command->command.details.pub.destinationName;
 					data.alt.pub.message.payload = command->command.details.pub.payload;
@@ -1661,7 +1665,7 @@ static int MQTTAsync_processCommand(void)
 				}
 				else if (command->client->connect.onFailure5)
 				{
-					MQTTAsync_failureData5 data;
+					MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
 
 					data.token = 0;
 					data.code = MQTTASYNC_OPERATION_INCOMPLETE;
@@ -2389,8 +2393,39 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 							 * the return code is 0x80 (failure).  If the MQTT packet contains >1 subscription
 							 * request, then we call onSuccess with the list of returned QoSs, which inelegantly,
 							 * could include some failures, or worse, the whole list could have failed.
+							 *
+							 * There must be one return code for each topic subscribed to. If not, call the
+							 * failure callback, as the success data can't describe the result.
 							 */
-							if (m->c->MQTTVersion >= MQTTVERSION_5)
+							if (sub->qoss->count != command->command.details.sub.count)
+							{
+								Log(LOG_ERROR, -1, "SUBACK for client %s has %d return codes for %d topics", m->c->clientID,
+										sub->qoss->count, command->command.details.sub.count);
+								if (command->command.onFailure5)
+								{
+									MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
+
+									data.token = command->command.token;
+									data.reasonCode = MQTTREASONCODE_PROTOCOL_ERROR;
+									data.code = MQTTASYNC_FAILURE;
+									data.message = "SUBACK return code count does not match the subscribe request";
+									data.properties = sub->properties;
+									Log(TRACE_MIN, -1, "Calling subscribe failure for client %s", m->c->clientID);
+									(*(command->command.onFailure5))(command->command.context, &data);
+								}
+								else if (command->command.onFailure)
+								{
+									MQTTAsync_failureData data;
+
+									memset(&data, '\0', sizeof(data));
+									data.token = command->command.token;
+									data.code = MQTTASYNC_FAILURE;
+									data.message = "SUBACK return code count does not match the subscribe request";
+									Log(TRACE_MIN, -1, "Calling subscribe failure for client %s", m->c->clientID);
+									(*(command->command.onFailure))(command->command.context, &data);
+								}
+							}
+							else if (m->c->MQTTVersion >= MQTTVERSION_5)
 							{
 								if (sub->qoss->count == 1 && *(int*)(sub->qoss->first->content) >= MQTTREASONCODE_UNSPECIFIED_ERROR)
 								{
@@ -2408,7 +2443,7 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 								}
 								else if (command->command.onSuccess5)
 								{
-									MQTTAsync_successData5 data;
+									MQTTAsync_successData5 data = MQTTAsync_successData5_initializer;
 									enum MQTTReasonCodes* array = NULL;
 
 									data.reasonCode = *(int*)(sub->qoss->first->content);
@@ -2447,6 +2482,7 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 								MQTTAsync_successData data;
 								int* array = NULL;
 
+								memset(&data, '\0', sizeof(data));
 								if (sub->qoss->count == 1)
 									data.alt.qos = *(int*)(sub->qoss->first->content);
 								else if (sub->qoss->count > 1)
@@ -3341,6 +3377,7 @@ static MQTTPacket* MQTTAsync_cycle(SOCKET* sock, unsigned long timeout, int* rc)
 							{
 								MQTTAsync_successData data;
 
+								memset(&data, '\0', sizeof(data));
 								data.token = command->command.token;
 								data.alt.pub.destinationName = command->command.details.pub.destinationName;
 								data.alt.pub.message.payload = command->command.details.pub.payload;

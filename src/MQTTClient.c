@@ -43,6 +43,7 @@
  *    Ian Craggs - allocate username/password buffers #431
  *    Ian Craggs - MQTT 5.0 support
  *    Sven Gambel - add generic proxy support
+ *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, issue #1744
  *******************************************************************************/
 
 /**
@@ -2118,7 +2119,14 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 		{
 			Suback* sub = (Suback*)pack;
 
-			if (m->c->MQTTVersion == MQTTVERSION_5)
+			if (sub->qoss->count != count)
+			{
+				/* there must be one return code for each topic subscribed to */
+				Log(LOG_ERROR, -1, "SUBACK for client %s has %d return codes for %d topics", m->c->clientID,
+						sub->qoss->count, count);
+				resp.reasonCode = MQTTCLIENT_FAILURE;
+			}
+			else if (m->c->MQTTVersion == MQTTVERSION_5)
 			{
 				if (sub->properties.count > 0)
 				{
@@ -2149,17 +2157,11 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 			{
 				ListElement *current = NULL;
 
-				/* if the returned count is greater than requested, it's an error*/
-				if (sub->qoss->count > count)
-					rc = MQTTCLIENT_FAILURE;
-				else
+				i = 0;
+				while (ListNextElement(sub->qoss, &current))
 				{
-					i = 0;
-					while (ListNextElement(sub->qoss, &current))
-					{
-						int *reqqos = (int*) (current->content);
-						qos[i++] = *reqqos;
-					}
+					int *reqqos = (int*) (current->content);
+					qos[i++] = *reqqos;
 				}
 				resp.reasonCode = rc;
 			}

@@ -28,6 +28,7 @@
  *    Ian Craggs - binary password
  *    Ian Craggs - remove const on eyecatchers #168
  *    Ian Craggs - MQTT 5.0
+ *    Ian Craggs - document the subscribe success data for a SUBACK of the wrong length, issue #1744
  *******************************************************************************/
 
 /********************************************************************/
@@ -590,7 +591,9 @@ typedef struct
 		 * Also for subscribeMany, if only 1 subscription was requested. */
 		int qos;
 		/** For subscribeMany, if more than one subscription was requested,
-		 * the list of granted QoSs of the subscriptions returned by the server. */
+		 * the list of granted QoSs of the subscriptions returned by the server,
+		 * one for each subscription requested, in the same order. If the server
+		 * returns a different number, onFailure is called instead of onSuccess. */
 		int* qosList;
 		/** For publish, the message being sent to the server. */
 		struct
@@ -621,11 +624,14 @@ typedef struct
 	/** A union of the different values that can be returned for subscribe, unsubscribe and publish. */
 	union
 	{
-		/** For subscribeMany, the list of reasonCodes returned by the server. */
+		/** For subscribeMany, the list of reasonCodes returned by the server, one for
+		 * each subscription requested. If the server returns a different number,
+		 * onFailure5 is called instead of onSuccess5. */
 		struct
 		{
 			int reasonCodeCount; /**< the number of reason codes in the reasonCodes array */
-			enum MQTTReasonCodes* reasonCodes; /**< an array of reasonCodes */
+			enum MQTTReasonCodes* reasonCodes; /**< an array of reasonCodes, if reasonCodeCount > 1, otherwise NULL:
+			                                        the one reason code is in reasonCode */
 		} sub;
 		/** For publish, the message being sent to the server. */
 		struct

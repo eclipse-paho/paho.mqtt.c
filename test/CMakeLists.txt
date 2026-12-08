@@ -2964,3 +2964,206 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1617sync" "--test_no" "7"
 	)
 endif()
+
+# Issue 1744: a SUBACK with the wrong number of return codes
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1744-static test_issue1744.c)
+	target_link_libraries(test_issue1744-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1744-1-3-topics-1-code-static
+		COMMAND "test_issue1744-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1744-2-3-topics-2-codes-static
+		COMMAND "test_issue1744-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1744-3-2-topics-3-codes-static
+		COMMAND "test_issue1744-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1744-4-mqtt5-3-topics-1-code-static
+		COMMAND "test_issue1744-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1744-5-mqtt5-1-topic-2-codes-static
+		COMMAND "test_issue1744-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1744-6-1-topic-1-code-static
+		COMMAND "test_issue1744-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1744-7-3-topics-3-codes-static
+		COMMAND "test_issue1744-static" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_issue1744-8-mqtt5-1-topic-1-code-static
+		COMMAND "test_issue1744-static" "--test_no" "8"
+	)
+
+	add_test(
+		NAME test_issue1744-9-mqtt5-3-topics-3-codes-static
+		COMMAND "test_issue1744-static" "--test_no" "9"
+	)
+endif()
+
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1744sync-static test_issue1744.c)
+	target_link_libraries(test_issue1744sync-static paho-mqtt3c-static ${LIBS_SYSTEM})
+	target_compile_definitions(test_issue1744sync-static PRIVATE TEST_SYNC)
+
+	add_test(
+		NAME test_issue1744-sync-1-3-topics-1-code-static
+		COMMAND "test_issue1744sync-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-2-3-topics-2-codes-static
+		COMMAND "test_issue1744sync-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-3-2-topics-3-codes-static
+		COMMAND "test_issue1744sync-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-4-mqtt5-3-topics-1-code-static
+		COMMAND "test_issue1744sync-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-5-mqtt5-1-topic-2-codes-static
+		COMMAND "test_issue1744sync-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-6-1-topic-1-code-static
+		COMMAND "test_issue1744sync-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-7-3-topics-3-codes-static
+		COMMAND "test_issue1744sync-static" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-8-mqtt5-1-topic-1-code-static
+		COMMAND "test_issue1744sync-static" "--test_no" "8"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-9-mqtt5-3-topics-3-codes-static
+		COMMAND "test_issue1744sync-static" "--test_no" "9"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1744 test_issue1744.c)
+	target_link_libraries(test_issue1744 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1744-1-3-topics-1-code
+		COMMAND "test_issue1744" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1744-2-3-topics-2-codes
+		COMMAND "test_issue1744" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1744-3-2-topics-3-codes
+		COMMAND "test_issue1744" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1744-4-mqtt5-3-topics-1-code
+		COMMAND "test_issue1744" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1744-5-mqtt5-1-topic-2-codes
+		COMMAND "test_issue1744" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1744-6-1-topic-1-code
+		COMMAND "test_issue1744" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1744-7-3-topics-3-codes
+		COMMAND "test_issue1744" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_issue1744-8-mqtt5-1-topic-1-code
+		COMMAND "test_issue1744" "--test_no" "8"
+	)
+
+	add_test(
+		NAME test_issue1744-9-mqtt5-3-topics-3-codes
+		COMMAND "test_issue1744" "--test_no" "9"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1744sync test_issue1744.c)
+	target_link_libraries(test_issue1744sync paho-mqtt3c ${LIBS_SYSTEM})
+	target_compile_definitions(test_issue1744sync PRIVATE TEST_SYNC)
+
+	add_test(
+		NAME test_issue1744-sync-1-3-topics-1-code
+		COMMAND "test_issue1744sync" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-2-3-topics-2-codes
+		COMMAND "test_issue1744sync" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-3-2-topics-3-codes
+		COMMAND "test_issue1744sync" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-4-mqtt5-3-topics-1-code
+		COMMAND "test_issue1744sync" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-5-mqtt5-1-topic-2-codes
+		COMMAND "test_issue1744sync" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-6-1-topic-1-code
+		COMMAND "test_issue1744sync" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-7-3-topics-3-codes
+		COMMAND "test_issue1744sync" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-8-mqtt5-1-topic-1-code
+		COMMAND "test_issue1744sync" "--test_no" "8"
+	)
+
+	add_test(
+		NAME test_issue1744-sync-9-mqtt5-3-topics-3-codes
+		COMMAND "test_issue1744sync" "--test_no" "9"
+	)
+endif()
