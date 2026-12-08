@@ -22,6 +22,7 @@
  *    Sven Gambel - add generic proxy support
  *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, and
  *                 initialize all the success and failure data passed to callbacks, issue #1744
+ *    Ian Craggs - don't dereference NULL when a persistence key has no '-', issue #1741
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -621,12 +622,26 @@ exit:
 }
 
 
+/**
+ * Get the sequence number from a persistence key.
+ * @param key the key, in the format tag'-'seqno
+ * @return the sequence number, or -1 if the key has no '-', which a key written by
+ * this library always has, but one from an application's persistence might not
+ */
+static int keyseqno(const char* key)
+{
+	const char* dash = strchr(key, '-');
+
+	return (dash == NULL) ? -1 : atoi(dash + 1);
+}
+
+
 static int cmpkeys(const void *p1, const void *p2)
 {
-   int key1 = atoi(strchr(*(char * const *)p1, '-') + 1);
-   int key2 = atoi(strchr(*(char * const *)p2, '-') + 1);
+	int key1 = keyseqno(*(char * const *)p1);
+	int key2 = keyseqno(*(char * const *)p2);
 
-   return (key1 == key2) ? 0 : ((key1 < key2) ? -1 : 1);
+	return (key1 == key2) ? 0 : ((key1 < key2) ? -1 : 1);
 }
 
 

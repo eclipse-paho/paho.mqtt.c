@@ -3167,3 +3167,24 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1744sync" "--test_no" "9"
 	)
 endif()
+
+# Issue 1741: a persistence key with no '-'
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1741-static test_issue1741.c)
+	target_link_libraries(test_issue1741-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1741-1-key-without-hyphen-static
+		COMMAND "test_issue1741-static"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1741 test_issue1741.c)
+	target_link_libraries(test_issue1741 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1741-1-key-without-hyphen
+		COMMAND "test_issue1741"
+	)
+endif()
