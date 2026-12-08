@@ -2963,3 +2963,62 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test_issue1619" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
+# Issue 1749: MQTTAsync_disconnect sends DISCONNECT, MQTTAsync_destroy does not
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1749-static test_issue1749.c)
+	target_link_libraries(test_issue1749-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1749-1-mqtt311-disconnect-sends-disconnect-static
+		COMMAND "test_issue1749-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1749-2-mqtt5-disconnect-sends-disconnect-static
+		COMMAND "test_issue1749-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1749-3-mqtt5-disconnect-sends-reason-code-static
+		COMMAND "test_issue1749-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1749-4-mqtt311-destroy-sends-no-disconnect-static
+		COMMAND "test_issue1749-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1749-5-mqtt5-destroy-sends-no-disconnect-static
+		COMMAND "test_issue1749-static" "--test_no" "5"
+	)
+endif()
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1749 test_issue1749.c)
+	target_link_libraries(test_issue1749 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1749-1-mqtt311-disconnect-sends-disconnect
+		COMMAND "test_issue1749" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_issue1749-2-mqtt5-disconnect-sends-disconnect
+		COMMAND "test_issue1749" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_issue1749-3-mqtt5-disconnect-sends-reason-code
+		COMMAND "test_issue1749" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_issue1749-4-mqtt311-destroy-sends-no-disconnect
+		COMMAND "test_issue1749" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_issue1749-5-mqtt5-destroy-sends-no-disconnect
+		COMMAND "test_issue1749" "--test_no" "5"
+	)
+endif()

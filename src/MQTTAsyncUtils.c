@@ -981,7 +981,9 @@ void MQTTAsync_checkDisconnect(MQTTAsync handle, MQTTAsync_command* command)
 	if (m->c->outboundMsgs->count == 0 || MQTTTime_elapsed(command->start_time) >= (ELAPSED_TIME_TYPE)command->details.dis.timeout)
 	{
 		int was_connected = m->c->connected;
-		MQTTAsync_closeSession(m->c, command->details.dis.reasonCode, &command->properties, 0);
+		/* an application's disconnect sends DISCONNECT, an internal one does not */
+		MQTTAsync_closeSession(m->c, command->details.dis.reasonCode, &command->properties,
+				!command->details.dis.internal);
 		if (command->details.dis.internal)
 		{
 			if (m->cl && was_connected)
