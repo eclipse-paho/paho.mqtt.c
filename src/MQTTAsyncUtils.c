@@ -23,6 +23,7 @@
  *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, and
  *                 initialize all the success and failure data passed to callbacks, issue #1744
  *    Ian Craggs - don't dereference NULL when a persistence key has no '-', issue #1741
+ *    Ian Craggs - send DISCONNECT on an application's disconnect again, issue #1749
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -998,7 +999,10 @@ void MQTTAsync_checkDisconnect(MQTTAsync handle, MQTTAsync_command* command)
 	if (m->c->outboundMsgs->count == 0 || MQTTTime_elapsed(command->start_time) >= (ELAPSED_TIME_TYPE)command->details.dis.timeout)
 	{
 		int was_connected = m->c->connected;
-		MQTTAsync_closeSession(m->c, command->details.dis.reasonCode, &command->properties, 0);
+		/* An application's disconnect sends DISCONNECT, so the broker discards the will. An internal
+		 * one, after a socket or persistence error, doesn't: the connection is no longer usable. */
+		MQTTAsync_closeSession(m->c, command->details.dis.reasonCode, &command->properties,
+				!command->details.dis.internal);
 		if (command->details.dis.internal)
 		{
 			if (m->cl && was_connected)
