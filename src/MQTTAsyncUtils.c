@@ -1133,6 +1133,8 @@ static void MQTTAsync_freeCommand1(MQTTAsync_queuedCommand *command)
 		command->command.details.sub.topics = NULL;
 		free(command->command.details.sub.qoss);
 		command->command.details.sub.qoss = NULL;
+		free(command->command.details.sub.optlist);
+		command->command.details.sub.optlist = NULL;
 	}
 	else if (command->command.type == UNSUBSCRIBE)
 	{
@@ -1568,7 +1570,10 @@ static int MQTTAsync_processCommand(void)
 		ListFreeNoContent(topics);
 		ListFreeNoContent(qoss);
 		if (command->client->c->MQTTVersion >= MQTTVERSION_5 && command->command.details.sub.count > 1)
+		{
 			free(command->command.details.sub.optlist);
+			command->command.details.sub.optlist = NULL;
+		}
 	}
 	else if (command->command.type == UNSUBSCRIBE)
 	{

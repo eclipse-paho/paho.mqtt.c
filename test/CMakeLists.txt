@@ -3015,6 +3015,27 @@ if(PAHO_BUILD_STATIC)
 		COMMAND "test_issue1744-static" "--test_no" "9"
 	)
 endif()
+# An MQTT 5 subscribeMany freed while still queued must free its subscribe options too
+if(PAHO_BUILD_STATIC)
+	add_executable(test_subscribe_optlist-static test_subscribe_optlist.c)
+	target_link_libraries(test_subscribe_optlist-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_subscribe_optlist-1-destroy-with-queued-subscribe-many-static
+		COMMAND "test_subscribe_optlist-static"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_subscribe_optlist test_subscribe_optlist.c)
+	target_link_libraries(test_subscribe_optlist paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_subscribe_optlist-1-destroy-with-queued-subscribe-many
+		COMMAND "test_subscribe_optlist"
+	)
+endif()
+
 
 if(PAHO_BUILD_STATIC)
 	add_executable(test_issue1744sync-static test_issue1744.c)
