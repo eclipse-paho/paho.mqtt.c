@@ -4078,3 +4078,19 @@ foreach(SUFFIX -static "")
 		endforeach()
 	endif()
 endforeach()
+
+# An MQTTAsync connect made straight after a connect which failed, which got the socket
+# number of the failed one. The test uses POSIX sockets and threads.
+if(NOT WIN32)
+	foreach(SUFFIX -static "")
+		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+			add_executable(test_async_socket_reuse${SUFFIX} test_async_socket_reuse.c)
+			target_link_libraries(test_async_socket_reuse${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+
+			add_test(
+				NAME test_async_socket_reuse-1-connect-after-failure${SUFFIX}
+				COMMAND "test_async_socket_reuse${SUFFIX}" "--test_no" "1"
+			)
+		endif()
+	endforeach()
+endif()
