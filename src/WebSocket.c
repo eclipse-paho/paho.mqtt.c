@@ -22,6 +22,7 @@
  *    Ian Craggs - use memory tracking
  *    Ian Craggs - fix for one MQTT packet spread over >1 ws frame
  *    Sven Gambel - move WebSocket proxy support to generic proxy support
+ *    Ian Craggs - free the HTTP headers buffer when the handshake buffer can't be allocated - issue #1683
  *******************************************************************************/
 
 #include <stdint.h>
@@ -478,9 +479,6 @@ int WebSocket_connect( networkHandles *net, int ssl, const char *uri)
 		}
 	}
 
-	if (headers_buf)
-		free( headers_buf );
-
 	if ( buf )
 	{
 		PacketBuffers nulbufs = {0, NULL, NULL, NULL};
@@ -501,6 +499,8 @@ int WebSocket_connect( networkHandles *net, int ssl, const char *uri)
 		rc = SOCKET_ERROR;
 	}
 exit:
+	if (headers_buf)
+		free(headers_buf);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
