@@ -36,8 +36,12 @@
  * and no mutex error may be traced. Test 3 checks that
  * MQTTAsync_waitForCompletion() in a callback returns at once instead of
  * waiting for a request that can't complete until the callback returns.
- * MQTTAsync_reconnect() is tested from a callback in test_issue1750. Run against
- * a broker, with the static and shared libraries.
+ * Test 4 calls the API from the failure callback of a publish dropped because
+ * the buffer of messages sent while disconnected is full. That callback was
+ * called holding the command queue's mutex, which those calls take too.
+ * MQTTAsync_reconnect() is tested from a callback in test_issue1750. Tests 1-3
+ * run against a broker; test 4 needs none. Run with the static and shared
+ * libraries.
  */
 
 #include "MQTTAsync.h"
@@ -60,7 +64,7 @@
 void usage(void)
 {
 	printf("Options:\n");
-	printf("  --test_no <n>          1: receive thread callback, 2: send thread callback, 3: waitForCompletion in a callback (default all)\n");
+	printf("  --test_no <n>          1: receive thread callback, 2: send thread callback, 3: waitForCompletion in a callback, 4: dropped publish callback (default all)\n");
 	printf("  --connection <uri>     broker to connect to (default tcp://localhost:1883)\n");
 	printf("  --verbose\n");
 	exit(EXIT_FAILURE);
@@ -432,10 +436,77 @@ int test3(struct Options options)
 }
 
 
+/* the failure callback of a publish dropped from a full buffer */
+static volatile int dropped = 0;
+static volatile int dropped_code = 0;
+static volatile int pending_rc = -99;
+static volatile int pending_count = -1;
+static volatile int complete_rc = -99;
+static volatile int resend_rc = -99;
+
+void onDropped(void* context, MQTTAsync_failureData* response)
+{
+	MQTTAsync_token* tokens = NULL;
+
+	++dropped;
+	dropped_code = response->code;
+	/* each of these takes the command queue's mutex */
+	pending_rc = MQTTAsync_getPendingTokens(client, &tokens);
+	if (tokens)
+	{
+		for (pending_count = 0; tokens[pending_count] != -1; ++pending_count)
+			;
+		MQTTAsync_free(tokens);
+	}
+	complete_rc = MQTTAsync_isComplete(client, response->token);
+	resend_rc = MQTTAsync_send(client, topic, 5, "again", 1, 0, NULL);
+}
+
+int test4(struct Options options)
+{
+	char* testname = "test4";
+	MQTTAsync_createOptions createOpts = MQTTAsync_createOptions_initializer;
+	MQTTAsync_responseOptions ropts = MQTTAsync_responseOptions_initializer;
+	int rc;
+
+	MyLog(LOGA_INFO, "Starting test 4 - API calls from the failure callback of a dropped publish");
+	reset();
+	createOpts.sendWhileDisconnected = 1;
+	createOpts.allowDisconnectedSendAtAnyTime = 1;
+	createOpts.maxBufferedMessages = 1;
+	createOpts.deleteOldestMessages = 1;
+	rc = MQTTAsync_createWithOptions(&client, "tcp://127.0.0.1:1", "test_issue1751_4",
+			MQTTCLIENT_PERSISTENCE_NONE, NULL, &createOpts);
+	assert("good rc from create", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+	if (rc == MQTTASYNC_SUCCESS)
+	{
+		ropts.onFailure = onDropped;
+		rc = MQTTAsync_send(client, topic, 5, "first", 1, 0, &ropts);
+		assert("good rc from the first send", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+		/* the buffer is full: the first publish is dropped, and its onFailure called, in here */
+		rc = MQTTAsync_send(client, topic, 6, "second", 1, 0, NULL);
+		assert("good rc from the second send", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+
+		assert("the dropped publish's onFailure was called once", dropped == 1, "it was called %d times\n", dropped);
+		assert("with MQTTASYNC_MAX_BUFFERED_MESSAGES", dropped_code == MQTTASYNC_MAX_BUFFERED_MESSAGES,
+				"code was %d\n", dropped_code);
+		assert("getPendingTokens in the callback succeeded", pending_rc == MQTTASYNC_SUCCESS, "rc was %d\n", pending_rc);
+		assert("it found the second publish", pending_count == 1, "count was %d\n", pending_count);
+		assert("isComplete in the callback returned", complete_rc == 0 || complete_rc == 1, "rc was %d\n", complete_rc);
+		assert("send in the callback succeeded", resend_rc == MQTTASYNC_SUCCESS, "rc was %d\n", resend_rc);
+		assert("no mutex errors were traced", mutex_errors == 0, "mutex_errors was %d\n", mutex_errors);
+		MQTTAsync_destroy(&client);
+	}
+	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",
+			(failures == 0) ? "passed" : "failed", testname, tests, failures);
+	return failures;
+}
+
+
 int main(int argc, char** argv)
 {
 	int rc = 0;
-	int (*test_funcs[])(struct Options) = {NULL, test1, test2, test3};
+	int (*test_funcs[])(struct Options) = {NULL, test1, test2, test3, test4};
 	int i;
 
 	getopts(argc, argv);

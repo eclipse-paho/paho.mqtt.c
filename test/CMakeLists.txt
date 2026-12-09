@@ -3966,10 +3966,15 @@ if(PAHO_BUILD_STATIC)
 		NAME test_issue1751-3-waitforcompletion-in-callback-static
 		COMMAND "test_issue1751-static" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
 	)
+	add_test(
+		NAME test_issue1751-4-calls-in-dropped-publish-callback-static
+		COMMAND "test_issue1751-static" "--test_no" "4" "--connection" ${MQTT_TEST_BROKER}
+	)
 	set_tests_properties(
 		test_issue1751-1-calls-in-receive-thread-callback-static
 		test_issue1751-2-calls-in-send-thread-callback-static
 		test_issue1751-3-waitforcompletion-in-callback-static
+		test_issue1751-4-calls-in-dropped-publish-callback-static
 		PROPERTIES TIMEOUT 60
 	)
 endif()
@@ -3990,10 +3995,15 @@ if(PAHO_BUILD_SHARED)
 		NAME test_issue1751-3-waitforcompletion-in-callback
 		COMMAND "test_issue1751" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
 	)
+	add_test(
+		NAME test_issue1751-4-calls-in-dropped-publish-callback
+		COMMAND "test_issue1751" "--test_no" "4" "--connection" ${MQTT_TEST_BROKER}
+	)
 	set_tests_properties(
 		test_issue1751-1-calls-in-receive-thread-callback
 		test_issue1751-2-calls-in-send-thread-callback
 		test_issue1751-3-waitforcompletion-in-callback
+		test_issue1751-4-calls-in-dropped-publish-callback
 		PROPERTIES TIMEOUT 60
 	)
 endif()
