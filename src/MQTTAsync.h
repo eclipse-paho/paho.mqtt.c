@@ -30,6 +30,7 @@
  *    Ian Craggs - MQTT 5.0
  *    Ian Craggs - document the subscribe success data for a SUBACK of the wrong length, issue #1744
  *    Ian Craggs - document that a connect is ignored while another is in progress
+ *    Ian Craggs - document the payload checks of MQTTAsync_send - issue #1766
  *******************************************************************************/
 
 /********************************************************************/
@@ -1627,13 +1628,16 @@ LIBMQTT_API int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* con
   * @param handle A valid client handle from a successful call to
   * MQTTAsync_create().
   * @param destinationName The topic associated with this message.
-  * @param payloadlen The length of the payload in bytes.
-  * @param payload A pointer to the byte array payload of the message.
+  * @param payloadlen The length of the payload in bytes. It can be 0, for an empty message.
+  * @param payload A pointer to the byte array payload of the message. It can be NULL if
+  * payloadlen is 0.
   * @param qos The @ref qos of the message.
   * @param retained The retained flag for the message.
   * @param response A pointer to an ::MQTTAsync_responseOptions structure. Used to set callback functions.
   * This is optional and can be set to NULL.
   * @return ::MQTTASYNC_SUCCESS if the message is accepted for publication.
+  * ::MQTTASYNC_NULL_PARAMETER if payload is NULL and payloadlen is not 0, and
+  * ::MQTTASYNC_FAILURE if payloadlen is negative.
   * An error code is returned if there was a problem accepting the message.
   */
 LIBMQTT_API int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen, const void* payload, int qos,
@@ -1650,7 +1654,8 @@ LIBMQTT_API int MQTTAsync_send(MQTTAsync handle, const char* destinationName, in
   * MQTTAsync_create().
   * @param destinationName The topic associated with this message.
   * @param msg A pointer to a valid MQTTAsync_message structure containing
-  * the payload and attributes of the message to be published.
+  * the payload and attributes of the message to be published. The payload
+  * is checked as for MQTTAsync_send().
   * @param response A pointer to an ::MQTTAsync_responseOptions structure. Used to set callback functions.
   * @return ::MQTTASYNC_SUCCESS if the message is accepted for publication.
   * An error code is returned if there was a problem accepting the message.

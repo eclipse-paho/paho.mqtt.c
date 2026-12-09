@@ -25,6 +25,7 @@
  *    Ian Craggs - don't dereference NULL when a persistence key has no '-', issue #1741
  *    Ian Craggs - send DISCONNECT on an application's disconnect again, issue #1749
  *    Ian Craggs - end a connect that failed to start, so that the next one isn't ignored
+ *    Ian Craggs - restore an empty publish payload as NULL - issue #1766
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -586,7 +587,7 @@ static MQTTAsync_queuedCommand* MQTTAsync_restoreCommand(char* buffer, int bufle
 			data_size = command->details.pub.payloadlen;
 			if (&ptr[data_size] > endpos)
 				goto error_exit;
-			if (qcommand->not_restored == 0)
+			if (qcommand->not_restored == 0 && data_size > 0)
 			{
 				if ((command->details.pub.payload = malloc(data_size)) == NULL)
 					goto error_exit;
