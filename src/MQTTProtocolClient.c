@@ -985,7 +985,11 @@ int MQTTProtocol_queueAck(Clients* client, int ackType, int msgId)
 	{
 		ackReq->messageId = msgId;
 		ackReq->ackType = ackType;
-		ListAppend(client->outboundQueue, ackReq, sizeof(AckRequest));
+		if (ListAppend(client->outboundQueue, ackReq, sizeof(AckRequest)) == NULL)
+		{
+			free(ackReq);
+			rc = PAHO_MEMORY_ERROR;
+		}
 	}
 
 	FUNC_EXIT_RC(rc);
