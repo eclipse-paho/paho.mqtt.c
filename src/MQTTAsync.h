@@ -29,6 +29,7 @@
  *    Ian Craggs - remove const on eyecatchers #168
  *    Ian Craggs - MQTT 5.0
  *    Ian Craggs - document the subscribe success data for a SUBACK of the wrong length, issue #1744
+ *    Ian Craggs - document that a connect is ignored while another is in progress
  *******************************************************************************/
 
 /********************************************************************/
@@ -207,8 +208,9 @@
 #define MQTTASYNC_0_LEN_WILL_TOPIC -17
 /*
  * Return code: connect or disconnect command ignored because there is already a connect or disconnect
- * command at the head of the list waiting to be processed. Use the onSuccess/onFailure callbacks to wait
- * for the previous connect or disconnect command to be complete.
+ * command at the head of the list waiting to be processed, or a connect ignored because a connect is
+ * in progress. Use the onSuccess/onFailure callbacks to wait for the previous connect or disconnect
+ * command to be complete.
  */
 #define MQTTASYNC_COMMAND_IGNORED -18
  /*
@@ -1445,6 +1447,9 @@ NULL, NULL, NULL, NULL, 0, NULL, MQTTVERSION_5, 0, 1, 60, {0, NULL}, 1, NULL, NU
   * @param options A pointer to a valid MQTTAsync_connectOptions
   * structure.
   * @return ::MQTTASYNC_SUCCESS if the client connect request was accepted.
+  * ::MQTTASYNC_COMMAND_IGNORED if a connect is already in progress, from when it is
+  * accepted until its onSuccess or onFailure callback is called, in which case the
+  * options of this call are not used. A connect can be made from those callbacks.
   * If the client was unable to connect to the server, an error code is
   * returned via the onFailure callback, if set.
   * Error codes greater than 0 are returned by the MQTT protocol:<br><br>

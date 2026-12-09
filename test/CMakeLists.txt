@@ -3343,3 +3343,64 @@ if(NOT WIN32)
 		endif()
 	endforeach()
 endif()
+
+# A connect is ignored while another connect is in progress
+if(PAHO_BUILD_STATIC)
+	add_executable(test_connect_in_progress-static test_connect_in_progress.c)
+	target_link_libraries(test_connect_in_progress-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_connect_in_progress-1-mqtt311-ignored-while-waiting-static
+		COMMAND "test_connect_in_progress-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-2-mqtt5-ignored-while-waiting-static
+		COMMAND "test_connect_in_progress-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-3-mqtt311-ignored-at-once-static
+		COMMAND "test_connect_in_progress-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-4-mqtt311-accepted-from-onfailure-static
+		COMMAND "test_connect_in_progress-static" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-5-mqtt5-accepted-from-onfailure-static
+		COMMAND "test_connect_in_progress-static" "--test_no" "5"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_connect_in_progress test_connect_in_progress.c)
+	target_link_libraries(test_connect_in_progress paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_connect_in_progress-1-mqtt311-ignored-while-waiting
+		COMMAND "test_connect_in_progress" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-2-mqtt5-ignored-while-waiting
+		COMMAND "test_connect_in_progress" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-3-mqtt311-ignored-at-once
+		COMMAND "test_connect_in_progress" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-4-mqtt311-accepted-from-onfailure
+		COMMAND "test_connect_in_progress" "--test_no" "4"
+	)
+
+	add_test(
+		NAME test_connect_in_progress-5-mqtt5-accepted-from-onfailure
+		COMMAND "test_connect_in_progress" "--test_no" "5"
+	)
+endif()

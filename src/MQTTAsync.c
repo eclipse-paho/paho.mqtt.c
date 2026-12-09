@@ -44,6 +44,7 @@
  *    Ian Craggs - allocate username/password buffers #431
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - refactor to reduce module size
+ *    Ian Craggs - don't let a connect change the connect data of one in progress
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -632,6 +633,37 @@ exit:
 }
 
 
+/**
+ * Whether a connect is in progress for a client: one being made, or one queued to be made.
+ * Called with mqttasync_mutex held, so neither can start or finish meanwhile.
+ * @param m the client
+ * @return 1 if a connect is in progress, 0 otherwise
+ */
+static int MQTTAsync_connectInProgress(MQTTAsyncs* m)
+{
+	int rc = (m->c->connect_state != NOT_IN_PROGRESS && m->c->connect_state != DISCONNECTING);
+
+	if (rc == 0)
+	{
+		ListElement* current = NULL;
+
+		MQTTAsync_lock_mutex(mqttcommand_mutex);
+		while (ListNextElement(MQTTAsync_commands, &current))
+		{
+			MQTTAsync_queuedCommand* cmd = (MQTTAsync_queuedCommand*)(current->content);
+
+			if (cmd->client == m && cmd->command.type == CONNECT)
+			{
+				rc = 1;
+				break;
+			}
+		}
+		MQTTAsync_unlock_mutex(mqttcommand_mutex);
+	}
+	return rc;
+}
+
+
 int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 {
 	MQTTAsyncs* m = handle;
@@ -750,6 +782,14 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	{
 		MQTTAsync_lock_mutex(mqttasync_mutex);
 		locked = 1;
+	}
+
+	/* The send and receive threads use the connect data until a connect succeeds or fails, and the
+	 * SSL and proxy options are freed when they're replaced, so a second connect must not change it */
+	if (MQTTAsync_connectInProgress(m))
+	{
+		rc = MQTTASYNC_COMMAND_IGNORED;
+		goto exit;
 	}
 
 	m->connect.onSuccess = options->onSuccess;
