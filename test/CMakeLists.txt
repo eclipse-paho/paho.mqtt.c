@@ -3897,3 +3897,101 @@ if(PAHO_BUILD_SHARED)
 		PROPERTIES TIMEOUT 120
 	)
 endif()
+
+# Issue 1750: requests from a failure callback inside MQTTAsync_destroy
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1750-static test_issue1750.c)
+	target_link_libraries(test_issue1750-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1750-1-mqtt311-requests-in-destroy-callback-static
+		COMMAND "test_issue1750-static" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1750-2-mqtt5-requests-in-destroy-callback-static
+		COMMAND "test_issue1750-static" "--test_no" "2"
+	)
+	add_test(
+		NAME test_issue1750-3-reconnect-in-destroy-callback-static
+		COMMAND "test_issue1750-static" "--test_no" "3"
+	)
+	set_tests_properties(
+		test_issue1750-1-mqtt311-requests-in-destroy-callback-static
+		test_issue1750-2-mqtt5-requests-in-destroy-callback-static
+		test_issue1750-3-reconnect-in-destroy-callback-static
+		PROPERTIES TIMEOUT 60
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1750 test_issue1750.c)
+	target_link_libraries(test_issue1750 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1750-1-mqtt311-requests-in-destroy-callback
+		COMMAND "test_issue1750" "--test_no" "1"
+	)
+	add_test(
+		NAME test_issue1750-2-mqtt5-requests-in-destroy-callback
+		COMMAND "test_issue1750" "--test_no" "2"
+	)
+	add_test(
+		NAME test_issue1750-3-reconnect-in-destroy-callback
+		COMMAND "test_issue1750" "--test_no" "3"
+	)
+	set_tests_properties(
+		test_issue1750-1-mqtt311-requests-in-destroy-callback
+		test_issue1750-2-mqtt5-requests-in-destroy-callback
+		test_issue1750-3-reconnect-in-destroy-callback
+		PROPERTIES TIMEOUT 60
+	)
+endif()
+
+# Issue 1751: API calls from callbacks, which hold the library's mutex
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1751-static test_issue1751.c)
+	target_link_libraries(test_issue1751-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1751-1-calls-in-receive-thread-callback-static
+		COMMAND "test_issue1751-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1751-2-calls-in-send-thread-callback-static
+		COMMAND "test_issue1751-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1751-3-waitforcompletion-in-callback-static
+		COMMAND "test_issue1751-static" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
+	)
+	set_tests_properties(
+		test_issue1751-1-calls-in-receive-thread-callback-static
+		test_issue1751-2-calls-in-send-thread-callback-static
+		test_issue1751-3-waitforcompletion-in-callback-static
+		PROPERTIES TIMEOUT 60
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1751 test_issue1751.c)
+	target_link_libraries(test_issue1751 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1751-1-calls-in-receive-thread-callback
+		COMMAND "test_issue1751" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1751-2-calls-in-send-thread-callback
+		COMMAND "test_issue1751" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1751-3-waitforcompletion-in-callback
+		COMMAND "test_issue1751" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
+	)
+	set_tests_properties(
+		test_issue1751-1-calls-in-receive-thread-callback
+		test_issue1751-2-calls-in-send-thread-callback
+		test_issue1751-3-waitforcompletion-in-callback
+		PROPERTIES TIMEOUT 60
+	)
+endif()

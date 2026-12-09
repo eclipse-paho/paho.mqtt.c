@@ -26,6 +26,7 @@
  *    Ian Craggs - send DISCONNECT on an application's disconnect again, issue #1749
  *    Ian Craggs - end a connect that failed to start, so that the next one isn't ignored
  *    Ian Craggs - restore an empty publish payload as NULL - issue #1766
+ *    Ian Craggs - record the holder of mqttasync_mutex, and refuse commands while destroying - issues #1750, #1751
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -88,8 +89,7 @@ extern ClientStates* bstate; /* defined in MQTTAsync.c */
 extern enum MQTTAsync_threadStates sendThread_state;
 extern enum MQTTAsync_threadStates receiveThread_state;
 extern mutex_type thread_id_mutex;
-extern thread_id_type sendThread_id,
-               receiveThread_id;
+extern thread_id_type mqttasync_mutex_owner;
 
 extern volatile int global_initialized;
 extern List* MQTTAsync_handles;
@@ -188,14 +188,78 @@ void MQTTAsync_lock_mutex(mutex_type amutex)
 	int rc = Paho_thread_lock_mutex(amutex);
 	if (rc != 0)
 		Log(LOG_ERROR, 0, "Error %s locking mutex", strerror(rc));
+	else if (amutex == mqttasync_mutex)
+	{
+		/* record the holder, so that API calls made while it holds the mutex, from callbacks,
+		 * can tell that it is held already (#1750, #1751).  thread_id_mutex guards only the
+		 * owner and is never held while taking another lock. */
+		Paho_thread_lock_mutex(thread_id_mutex);
+		mqttasync_mutex_owner = Paho_thread_getid();
+		Paho_thread_unlock_mutex(thread_id_mutex);
+	}
 }
 
 
 void MQTTAsync_unlock_mutex(mutex_type amutex)
 {
-	int rc = Paho_thread_unlock_mutex(amutex);
-	if (rc != 0)
+	int rc;
+
+	if (amutex == mqttasync_mutex)
+	{
+		Paho_thread_lock_mutex(thread_id_mutex);
+		if (mqttasync_mutex_owner == Paho_thread_getid())
+			mqttasync_mutex_owner = 0;
+		Paho_thread_unlock_mutex(thread_id_mutex);
+	}
+	if ((rc = Paho_thread_unlock_mutex(amutex)) != 0)
 		Log(LOG_ERROR, 0, "Error %s unlocking mutex", strerror(rc));
+}
+
+
+/**
+ * Whether the calling thread holds mqttasync_mutex.  It does in every callback: on the send and
+ * receive threads, and on the application's thread when MQTTAsync_destroy fails the client's
+ * outstanding commands.
+ * @return 1 if the calling thread holds mqttasync_mutex, 0 if not
+ */
+int MQTTAsync_holdsMutex(void)
+{
+	int rc;
+
+	Paho_thread_lock_mutex(thread_id_mutex);
+	rc = (mqttasync_mutex_owner == Paho_thread_getid());
+	Paho_thread_unlock_mutex(thread_id_mutex);
+	return rc;
+}
+
+
+/**
+ * Lock mqttasync_mutex for an API call, unless the calling thread holds it already because the
+ * call is made from a callback.  Locking it again would deadlock a default mutex, and with an
+ * error-checking mutex the matching unlock would release the caller's lock (#1751).
+ * @return 1 if the mutex was locked here, to be passed to MQTTAsync_unlockIfLocked
+ */
+int MQTTAsync_lockUnlessHeld(void)
+{
+	int locked = 0;
+
+	if (!MQTTAsync_holdsMutex())
+	{
+		MQTTAsync_lock_mutex(mqttasync_mutex);
+		locked = 1;
+	}
+	return locked;
+}
+
+
+/**
+ * Unlock mqttasync_mutex if MQTTAsync_lockUnlessHeld locked it.
+ * @param locked the return value of MQTTAsync_lockUnlessHeld
+ */
+void MQTTAsync_unlockIfLocked(int locked)
+{
+	if (locked)
+		MQTTAsync_unlock_mutex(mqttasync_mutex);
 }
 
 
@@ -827,6 +891,14 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 
 	FUNC_ENTRY;
 	MQTTAsync_lock_mutex(mqttcommand_mutex);
+	if (command->client->destroying)
+	{
+		/* MQTTAsync_destroy is failing this client's commands, and a failure callback has asked
+		 * for another one.  Queued, it would outlive the client, or be failed in turn (#1750). */
+		MQTTAsync_freeCommand(command); /* not added to the list, so nothing else will free it */
+		rc = MQTTASYNC_FAILURE;
+		goto exit;
+	}
 	/* Don't set start time if the connect command is already in process #218 */
 	if ((command->command.type != CONNECT) || (command->client->c->connect_state == NOT_IN_PROGRESS))
 		command->command.start_time = MQTTTime_start_clock();
@@ -1938,9 +2010,6 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 	Thread_set_name("MQTTAsync_send");
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	sendThread_state = RUNNING;
-	MQTTAsync_lock_mutex(thread_id_mutex);
-	sendThread_id = Paho_thread_getid();
-	MQTTAsync_unlock_mutex(thread_id_mutex);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 	while (!MQTTAsync_stopRequested())
 	{
@@ -1965,9 +2034,6 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 	}
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	sendThread_state = STOPPED;
-	MQTTAsync_lock_mutex(thread_id_mutex);
-	sendThread_id = 0;
-	MQTTAsync_unlock_mutex(thread_id_mutex);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 
 #if defined(OPENSSL)
@@ -2191,9 +2257,6 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 	Thread_set_name("MQTTAsync_rcv");
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	receiveThread_state = RUNNING;
-	MQTTAsync_lock_mutex(thread_id_mutex);
-	receiveThread_id = Paho_thread_getid();
-	MQTTAsync_unlock_mutex(thread_id_mutex);
 	while (!MQTTAsync_tostop)
 	{
 		int rc = SOCKET_ERROR;
@@ -2536,9 +2599,6 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 		}
 	}
 	receiveThread_state = STOPPED;
-	MQTTAsync_lock_mutex(thread_id_mutex);
-	receiveThread_id = 0;
-	MQTTAsync_unlock_mutex(thread_id_mutex);
 	signal_send = (sendThread_state != STOPPED);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 	if (signal_send)

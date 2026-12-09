@@ -31,6 +31,7 @@
  *    Ian Craggs - document the subscribe success data for a SUBACK of the wrong length, issue #1744
  *    Ian Craggs - document that a connect is ignored while another is in progress
  *    Ian Craggs - document the payload checks of MQTTAsync_send - issue #1766
+ *    Ian Craggs - document API calls in callbacks, and in destroy's failure callbacks - issues #1750, #1751
  *******************************************************************************/
 
 /********************************************************************/
@@ -1707,7 +1708,8 @@ LIBMQTT_API int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token token);
  * @param token An ::MQTTAsync_token associated with a request.
  * @param timeout the maximum time to wait for completion, in milliseconds
  * @return ::MQTTASYNC_SUCCESS if the request has been completed in the time allocated,
- *  ::MQTTASYNC_FAILURE or ::MQTTASYNC_DISCONNECTED if not.
+ *  ::MQTTASYNC_FAILURE or ::MQTTASYNC_DISCONNECTED if not.  Called within a callback,
+ *  it doesn't wait, and returns ::MQTTASYNC_FAILURE if the request hasn't completed yet.
  */
 LIBMQTT_API int MQTTAsync_waitForCompletion(MQTTAsync handle, MQTTAsync_token token, unsigned long timeout);
 
@@ -1746,7 +1748,10 @@ LIBMQTT_API void* MQTTAsync_malloc(size_t size);
 /**
   * This function frees the memory allocated to an MQTT client (see
   * MQTTAsync_create()). It should be called when the client is no longer
-  * required.
+  * required.  Requests that are still outstanding fail with
+  * ::MQTTASYNC_OPERATION_INCOMPLETE, and their onFailure or onFailure5 callbacks
+  * are called before this function returns.  A new request made from one of
+  * these callbacks, such as a reconnect, fails, as the client is being destroyed.
   * @param handle A pointer to the handle referring to the ::MQTTAsync
   * structure to be freed.
   */
@@ -1827,11 +1832,12 @@ LIBMQTT_API const char* MQTTAsync_strerror(int code);
   * can be written as a chain of callback functions.
   *
   * @page callbacks Callbacks
-  * Any function from this API may be used within a callback.  It is not advisable to
-  * use ::MQTTAsync_waitForCompletion within a callback, however, as it is the only
-  * API call that may take some time to complete, which may cause unpredictable
-  * behaviour.  All the other API calls are intended to complete quickly, starting
-  * a request in the background, with success or failure notified by other callbacks.
+  * Any function from this API may be used within a callback, except MQTTAsync_create() and
+  * MQTTAsync_destroy().  ::MQTTAsync_waitForCompletion can't wait within a callback, as the
+  * request can't complete until the callback has returned: it returns ::MQTTASYNC_FAILURE at once
+  * unless the request has completed already.  All the other API calls are intended to complete
+  * quickly, starting a request in the background, with success or failure notified by other
+  * callbacks.
   *
   * If no callbacks are assigned, this will include the message arrived callback.
   * This could be done if the application is a pure publisher, and does

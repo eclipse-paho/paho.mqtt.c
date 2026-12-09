@@ -46,6 +46,7 @@
  *    Ian Craggs - refactor to reduce module size
  *    Ian Craggs - don't let a connect change the connect data of one in progress
  *    Ian Craggs - don't copy an empty payload, and reject a bad payload or length - issue #1766
+ *    Ian Craggs - API calls from callbacks don't lock the mutex again, and no requests while destroying - issues #1750, #1751
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -98,8 +99,7 @@ ClientStates* bstate = &ClientState;
 
 enum MQTTAsync_threadStates sendThread_state = STOPPED;
 enum MQTTAsync_threadStates receiveThread_state = STOPPED;
-thread_id_type sendThread_id = 0,
-               receiveThread_id = 0;
+thread_id_type mqttasync_mutex_owner = 0; /* the thread holding mqttasync_mutex, guarded by thread_id_mutex */
 
 // global objects init declaration
 int MQTTAsync_init(void);
@@ -538,6 +538,10 @@ void MQTTAsync_destroy(MQTTAsync* handle)
 
 	MQTTAsync_closeSession(m->c, MQTTREASONCODE_SUCCESS, NULL, 0);
 
+	/* The outstanding commands' failure callbacks run below, holding mqttasync_mutex.  If one asks
+	 * for another command, such as a reconnect, refuse it: it would outlive the client (#1750). */
+	m->destroying = 1;
+
 	MQTTAsync_NULLPublishResponses(m);
 	MQTTAsync_freeResponses(m);
 	MQTTAsync_freeCommands(m);
@@ -617,8 +621,6 @@ static int MQTTAsync_connectInProgress(MQTTAsyncs* m)
 	}
 	return rc;
 }
-
-int MQTTAsync_inCallback(void);
 
 int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 {
@@ -719,10 +721,13 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	/* Hold the async mutex while the client's connect data is replaced, so that it can't be changed
 	 * by another call to connect, or while the send and receive threads are using it (#1539).
 	 * Don't lock it if we are being called from a callback, as it's held already. */
-	if (!MQTTAsync_inCallback())
+	locked = MQTTAsync_lockUnlessHeld();
+
+	/* From a failure callback that MQTTAsync_destroy is calling: the client is about to be freed */
+	if (m->destroying)
 	{
-		MQTTAsync_lock_mutex(mqttasync_mutex);
-		locked = 1;
+		rc = MQTTASYNC_FAILURE;
+		goto exit;
 	}
 
 	/* The send and receive threads use the connect data until a connect succeeds or fails, and the
@@ -977,11 +982,12 @@ exit:
 
 int MQTTAsync_reconnect(MQTTAsync handle)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_FAILURE;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m->automaticReconnect)
 	{
@@ -1015,28 +1021,15 @@ int MQTTAsync_reconnect(MQTTAsync handle)
 	}
 
 exit:
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
-	return rc;
-}
-
-
-int MQTTAsync_inCallback()
-{
-	thread_id_type thread_id = Paho_thread_getid();
-	int rc;
-
-	/* thread_id_mutex guards only the two thread ids and is never held while taking another lock,
-	 * so it can be taken here, before the caller decides whether to take mqttasync_mutex (#1725) */
-	MQTTAsync_lock_mutex(thread_id_mutex);
-	rc = thread_id == sendThread_id || thread_id == receiveThread_id;
-	MQTTAsync_unlock_mutex(thread_id_mutex);
 	return rc;
 }
 
 
 int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, const int* qos, MQTTAsync_responseOptions* response)
 {
+	int locked = 0;
 	MQTTAsyncs* m = handle;
 	int i = 0, j = 0;
 	int rc = MQTTASYNC_SUCCESS;
@@ -1044,8 +1037,7 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 	int msgid = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m == NULL || m->c == NULL)
 		rc = MQTTASYNC_FAILURE;
 	else if (m->c->connected == 0)
@@ -1190,8 +1182,7 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 	}
 
 exit:
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1209,6 +1200,7 @@ int MQTTAsync_subscribe(MQTTAsync handle, const char* topic, int qos, MQTTAsync_
 
 int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, MQTTAsync_responseOptions* response)
 {
+	int locked = 0;
 	MQTTAsyncs* m = handle;
 	int i = 0;
 	int rc = MQTTASYNC_SUCCESS;
@@ -1216,8 +1208,7 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 	int msgid = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m == NULL || m->c == NULL)
 		rc = MQTTASYNC_FAILURE;
 	else if (m->c->connected == 0)
@@ -1285,8 +1276,7 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 	rc = MQTTAsync_addCommand(unsub, sizeof(unsub));
 
 exit:
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1306,14 +1296,14 @@ int MQTTAsync_unsubscribe(MQTTAsync handle, const char* topic, MQTTAsync_respons
 static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int payloadlen, const void* payload,
 							 int qos, int retained, MQTTAsync_responseOptions* response, const MQTTProperties* props)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 	MQTTAsync_queuedCommand* pub;
 	int msgid = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m == NULL || m->c == NULL)
 		rc = MQTTASYNC_FAILURE;
 	else if (m->c->connected == 0)
@@ -1409,8 +1399,7 @@ static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int pa
 	rc = MQTTAsync_addCommand(pub, sizeof(pub));
 
 exit:
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1463,17 +1452,16 @@ exit:
 
 int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* options)
 {
+	int locked = 0;
 	int rc = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (options != NULL && (strncmp(options->struct_id, "MQTD", 4) != 0 || options->struct_version < 0 || options->struct_version > 1))
 		rc = MQTTASYNC_BAD_STRUCTURE;
 	else
 		rc = MQTTAsync_disconnect1(handle, options, 0);
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1481,14 +1469,15 @@ int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* op
 
 int MQTTAsync_isConnected(MQTTAsync handle)
 {
+	int locked = 0;
 	MQTTAsyncs* m = handle;
 	int rc = 0;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m && m->c)
 		rc = m->c->connected;
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1496,12 +1485,13 @@ int MQTTAsync_isConnected(MQTTAsync handle)
 
 int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token dt)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 	ListElement* current = NULL;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 	{
@@ -1537,7 +1527,7 @@ int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token dt)
 	rc = MQTTASYNC_TRUE; /* Can't find it, so it must be complete */
 
 exit:
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1549,29 +1539,35 @@ int MQTTAsync_waitForCompletion(MQTTAsync handle, MQTTAsync_token dt, unsigned l
 	START_TIME_TYPE start = MQTTTime_start_clock();
 	ELAPSED_TIME_TYPE elapsed = 0L;
 	MQTTAsyncs* m = handle;
+	int locked = 0;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c == NULL)
 	{
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+		MQTTAsync_unlockIfLocked(locked);
 		rc = MQTTASYNC_FAILURE;
 		goto exit;
 	}
 	if (m->c->connected == 0)
 	{
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+		MQTTAsync_unlockIfLocked(locked);
 		rc = MQTTASYNC_DISCONNECTED;
 		goto exit;
 	}
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 
 	if (MQTTAsync_isComplete(handle, dt) == 1)
 	{
 		rc = MQTTASYNC_SUCCESS; /* well we couldn't find it */
 		goto exit;
 	}
+
+	/* Called from a callback, this thread holds mqttasync_mutex, which the send and receive
+	 * threads need to complete the operation, so waiting can't help */
+	if (!locked)
+		goto exit;
 
 	elapsed = MQTTTime_elapsed(start);
 	while (elapsed < timeout && rc == MQTTASYNC_FAILURE)
@@ -1593,13 +1589,14 @@ exit:
 
 int MQTTAsync_getPendingTokens(MQTTAsync handle, MQTTAsync_token **tokens)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 	ListElement* current = NULL;
 	int count = 0;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	MQTTAsync_lock_mutex(mqttcommand_mutex);
 	*tokens = NULL;
 
@@ -1653,7 +1650,7 @@ int MQTTAsync_getPendingTokens(MQTTAsync handle, MQTTAsync_token **tokens)
 
 exit:
 	MQTTAsync_unlock_mutex(mqttcommand_mutex);
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1664,11 +1661,12 @@ int MQTTAsync_setCallbacks(MQTTAsync handle, void* context,
 									MQTTAsync_messageArrived* ma,
 									MQTTAsync_deliveryComplete* dc)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || ma == NULL || m->c == NULL || m->c->connect_state != NOT_IN_PROGRESS)
 		rc = MQTTASYNC_FAILURE;
@@ -1680,7 +1678,7 @@ int MQTTAsync_setCallbacks(MQTTAsync handle, void* context,
 		m->dc = dc;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1688,11 +1686,12 @@ int MQTTAsync_setCallbacks(MQTTAsync handle, void* context,
 int MQTTAsync_setConnectionLostCallback(MQTTAsync handle, void* context,
 										MQTTAsync_connectionLost* cl)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != 0)
 		rc = MQTTASYNC_FAILURE;
@@ -1702,7 +1701,7 @@ int MQTTAsync_setConnectionLostCallback(MQTTAsync handle, void* context,
 		m->cl = cl;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1711,11 +1710,12 @@ int MQTTAsync_setConnectionLostCallback(MQTTAsync handle, void* context,
 int MQTTAsync_setMessageArrivedCallback(MQTTAsync handle, void* context,
 										MQTTAsync_messageArrived* ma)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || ma == NULL || m->c->connect_state != 0)
 		rc = MQTTASYNC_FAILURE;
@@ -1725,7 +1725,7 @@ int MQTTAsync_setMessageArrivedCallback(MQTTAsync handle, void* context,
 		m->ma = ma;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1733,11 +1733,12 @@ int MQTTAsync_setMessageArrivedCallback(MQTTAsync handle, void* context,
 int MQTTAsync_setDeliveryCompleteCallback(MQTTAsync handle, void* context,
 										  MQTTAsync_deliveryComplete* dc)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != 0)
 		rc = MQTTASYNC_FAILURE;
@@ -1747,7 +1748,7 @@ int MQTTAsync_setDeliveryCompleteCallback(MQTTAsync handle, void* context,
 		m->dc = dc;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1755,11 +1756,12 @@ int MQTTAsync_setDeliveryCompleteCallback(MQTTAsync handle, void* context,
 
 int MQTTAsync_setDisconnected(MQTTAsync handle, void* context, MQTTAsync_disconnected* disconnected)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != NOT_IN_PROGRESS)
 		rc = MQTTASYNC_FAILURE;
@@ -1769,7 +1771,7 @@ int MQTTAsync_setDisconnected(MQTTAsync handle, void* context, MQTTAsync_disconn
 		m->disconnected = disconnected;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1777,11 +1779,12 @@ int MQTTAsync_setDisconnected(MQTTAsync handle, void* context, MQTTAsync_disconn
 
 int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsync_connected* connected)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != NOT_IN_PROGRESS)
 		rc = MQTTASYNC_FAILURE;
@@ -1791,7 +1794,7 @@ int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsync_connected*
 		m->connected = connected;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1799,11 +1802,12 @@ int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsync_connected*
 
 int MQTTAsync_setUpdateConnectOptions(MQTTAsync handle, void* context, MQTTAsync_updateConnectOptions* updateOptions)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 		rc = MQTTASYNC_FAILURE;
@@ -1813,7 +1817,7 @@ int MQTTAsync_setUpdateConnectOptions(MQTTAsync handle, void* context, MQTTAsync
 		m->updateConnectOptions = updateOptions;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1822,11 +1826,12 @@ int MQTTAsync_setUpdateConnectOptions(MQTTAsync handle, void* context, MQTTAsync
 #if !defined(NO_PERSISTENCE)
 int MQTTAsync_setBeforePersistenceWrite(MQTTAsync handle, void* context, MQTTPersistence_beforeWrite* co)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 		rc = MQTTASYNC_FAILURE;
@@ -1836,7 +1841,7 @@ int MQTTAsync_setBeforePersistenceWrite(MQTTAsync handle, void* context, MQTTPer
 		m->c->beforeWrite_context = context;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1844,11 +1849,12 @@ int MQTTAsync_setBeforePersistenceWrite(MQTTAsync handle, void* context, MQTTPer
 
 int MQTTAsync_setAfterPersistenceRead(MQTTAsync handle, void* context, MQTTPersistence_afterRead* co)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 		rc = MQTTASYNC_FAILURE;
@@ -1858,7 +1864,7 @@ int MQTTAsync_setAfterPersistenceRead(MQTTAsync handle, void* context, MQTTPersi
 		m->c->afterRead_context = context;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
