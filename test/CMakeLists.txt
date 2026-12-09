@@ -2233,6 +2233,28 @@ if(PAHO_BUILD_SHARED)
 endif()
 
 
+# clearing the default file persistence store
+if(PAHO_BUILD_STATIC)
+	add_executable(test_persistence_clear-static test_persistence_clear.c)
+	target_link_libraries(test_persistence_clear-static paho-mqtt3c-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_persistence_clear-1-clear-store-not-cwd-static
+		COMMAND "test_persistence_clear-static" "--test_no" "1"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_persistence_clear test_persistence_clear.c)
+	target_link_libraries(test_persistence_clear paho-mqtt3c ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_persistence_clear-1-clear-store-not-cwd
+		COMMAND "test_persistence_clear" "--test_no" "1"
+	)
+endif()
+
+
 if(PAHO_BUILD_STATIC)
 	add_executable(test_sync_session_present-static test_sync_session_present.c)
 	target_link_libraries(test_sync_session_present-static paho-mqtt3c-static)
