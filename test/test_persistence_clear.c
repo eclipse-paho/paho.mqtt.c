@@ -19,6 +19,7 @@
  *
  * Contributors:
  *    Roman Ondráček - initial implementation
+ *    Ian Craggs - use _snprintf with Visual Studio before 2015, which has no snprintf
  *******************************************************************************/
 
 /**
@@ -54,6 +55,9 @@
 #define chdir _chdir
 #define rmdir _rmdir
 #define make_dir(path) _mkdir(path)
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#define snprintf _snprintf
+#endif
 #else
 #include <sys/time.h>
 #include <sys/stat.h>
