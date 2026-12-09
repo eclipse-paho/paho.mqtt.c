@@ -24,6 +24,7 @@
  *                 initialize all the success and failure data passed to callbacks, issue #1744
  *    Ian Craggs - don't dereference NULL when a persistence key has no '-', issue #1741
  *    Ian Craggs - send DISCONNECT on an application's disconnect again, issue #1749
+ *    Ian Craggs - end a connect that failed to start, so that the next one isn't ignored
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -1677,6 +1678,10 @@ static int MQTTAsync_processCommand(void)
 			MQTTAsync_disconnectOptions opts = MQTTAsync_disconnectOptions_initializer;
 			MQTTAsync_disconnect(command->client, &opts); /* not "internal" because we don't want to call connection lost */
 			command->client->shouldBeConnected = 1; /* as above call is not "internal" we need to reset this */
+			/* The connect isn't connected, so the disconnect does nothing. Close its socket and end it, as
+			 * a failed proxy connect leaves the state in progress, which would stop the next server URI
+			 * being tried and a connect from onFailure being accepted. */
+			MQTTAsync_closeOnly(command->client->c, MQTTREASONCODE_SUCCESS, NULL, 0);
 		}
 		else
 			MQTTAsync_disconnect_internal(command->client, 0);
