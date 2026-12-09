@@ -27,6 +27,7 @@
  *    Ian Craggs - end a connect that failed to start, so that the next one isn't ignored
  *    Ian Craggs - restore an empty publish payload as NULL - issue #1766
  *    Ian Craggs - record the holder of mqttasync_mutex, and refuse commands while destroying - issues #1750, #1751
+ *    Ian Craggs - call the failure callback of a publish dropped from a full buffer without holding mqttcommand_mutex
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -888,6 +889,7 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 {
 	int rc = MQTTASYNC_SUCCESS;
 	int rc1 = 0;
+	MQTTAsync_queuedCommand* dropped = NULL; /* the oldest publish, dropped because the buffer is full */
 
 	FUNC_ENTRY;
 	MQTTAsync_lock_mutex(mqttcommand_mutex);
@@ -1010,31 +1012,13 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 				{
 					ListDetach(MQTTAsync_commands, first_publish);
 
-	#if !defined(NO_PERSISTENCE)
+#if !defined(NO_PERSISTENCE)
 					if (command->client->c->persistence)
 						MQTTAsync_unpersistCommand(first_publish);
 #endif
-					if (first_publish->command.onFailure)
-					{
-						MQTTAsync_failureData data;
-
-						data.token = first_publish->command.token;
-						data.code = MQTTASYNC_MAX_BUFFERED_MESSAGES;
-						data.message = NULL;
-						Log(TRACE_MIN, -1, "Calling connect failure for client %s, rc %d", command->client->c->clientID, data.code);
-						(*(first_publish->command.onFailure))(first_publish->command.context, &data);
-					} else if (first_publish->command.onFailure5)
-					{
-						MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
-
-						data.token = first_publish->command.token;
-						data.code = MQTTASYNC_MAX_BUFFERED_MESSAGES;
-						data.message = NULL;
-						data.packet_type = PUBLISH;
-						Log(TRACE_MIN, -1, "Calling connect failure for client %s, rc %d", command->client->c->clientID, data.code);
-						(*(first_publish->command.onFailure5))(first_publish->command.context, &data);
-					}
-					MQTTAsync_freeCommand(first_publish);
+					/* its failure callback is called once mqttcommand_mutex has been released, so that
+					 * the application's code never runs holding it: API calls in the callback take it */
+					dropped = first_publish;
 				}
 			}
 			else
@@ -1043,6 +1027,31 @@ int MQTTAsync_addCommand(MQTTAsync_queuedCommand* command, int command_size)
 	}
 exit:
 	MQTTAsync_unlock_mutex(mqttcommand_mutex);
+	if (dropped)
+	{
+		if (dropped->command.onFailure)
+		{
+			MQTTAsync_failureData data;
+
+			data.token = dropped->command.token;
+			data.code = MQTTASYNC_MAX_BUFFERED_MESSAGES;
+			data.message = NULL;
+			Log(TRACE_MIN, -1, "Calling publish failure for client %s, rc %d", dropped->client->c->clientID, data.code);
+			(*(dropped->command.onFailure))(dropped->command.context, &data);
+		}
+		else if (dropped->command.onFailure5)
+		{
+			MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
+
+			data.token = dropped->command.token;
+			data.code = MQTTASYNC_MAX_BUFFERED_MESSAGES;
+			data.message = NULL;
+			data.packet_type = PUBLISH;
+			Log(TRACE_MIN, -1, "Calling publish failure for client %s, rc %d", dropped->client->c->clientID, data.code);
+			(*(dropped->command.onFailure5))(dropped->command.context, &data);
+		}
+		MQTTAsync_freeCommand(dropped);
+	}
 	if ((rc1 = Thread_signal_evt(send_evt)) != 0)
 		Log(LOG_ERROR, 0, "Error %d from signal event", rc1);
 	FUNC_EXIT_RC(rc);
