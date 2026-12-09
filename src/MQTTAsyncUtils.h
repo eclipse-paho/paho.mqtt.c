@@ -10,8 +10,16 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
+ *    Ian Craggs - the destroying flag and the mqttasync_mutex helpers - issues #1750, #1751
  *******************************************************************************/
 
 #if !defined(MQTTASYNCUTILS_H_)
@@ -140,6 +148,7 @@ typedef struct MQTTAsync_struct
 	START_TIME_TYPE lastConnectionFailedTime;
 	int retrying;
 	int reconnectNow;
+	int destroying; /* set by MQTTAsync_destroy, so that no more commands are queued for this client */
 
 	/* MQTT V5 properties */
 	MQTTProperties* connectProps;
@@ -158,6 +167,9 @@ typedef struct
 
 void MQTTAsync_lock_mutex(mutex_type amutex);
 void MQTTAsync_unlock_mutex(mutex_type amutex);
+int MQTTAsync_holdsMutex(void);
+int MQTTAsync_lockUnlessHeld(void);
+void MQTTAsync_unlockIfLocked(int locked);
 void MQTTAsync_terminate(void);
 void MQTTAsync_setTransport(MQTTAsyncs* m, const MQTTClientOptions_transport* transport);
 #if !defined(NO_PERSISTENCE)
