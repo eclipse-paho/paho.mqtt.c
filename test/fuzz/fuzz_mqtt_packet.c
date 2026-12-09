@@ -19,6 +19,7 @@
  *
  * Contributors:
  *    Ian Craggs - initial implementation
+ *    Roman Ondráček - read all the data of the packets which are parsed
  *******************************************************************************/
 
 /**
@@ -32,7 +33,9 @@
  *   byte 1     the fixed header byte (packet type and flags)
  *   the rest   the variable header and payload ("remaining length" bytes)
  *
- * The same packet types are accepted as in MQTTPacket_Factory().
+ * The same packet types are accepted as in MQTTPacket_Factory(). All the data of
+ * a packet which is parsed is read, as the client would read it, so that a topic,
+ * payload, property or list entry which isn't valid memory is reported.
  */
 
 #include <stdint.h>
@@ -41,6 +44,52 @@
 
 #include "MQTTPacket.h"
 #include "MQTTPacketOut.h"
+#include "LinkedList.h"
+
+/* read all the bytes of the data, so that AddressSanitizer checks that they're valid */
+static volatile unsigned int sink;
+
+static void touch(const void* data, size_t len)
+{
+	const unsigned char* p = data;
+	size_t i;
+
+	for (i = 0; i < len; ++i)
+		sink += p[i];
+}
+
+static void touch_properties(const MQTTProperties* props)
+{
+	int i;
+
+	for (i = 0; i < props->count; ++i)
+	{
+		const MQTTProperty* prop = &props->array[i];
+
+		switch (MQTTProperty_getType(prop->identifier))
+		{
+		case MQTTPROPERTY_TYPE_UTF_8_STRING_PAIR:
+			touch(prop->value.value.data, prop->value.value.len);
+			/* fall through */
+		case MQTTPROPERTY_TYPE_BINARY_DATA:
+		case MQTTPROPERTY_TYPE_UTF_8_ENCODED_STRING:
+			touch(prop->value.data.data, prop->value.data.len);
+			break;
+		default:
+			sink += prop->value.integer4;
+		}
+	}
+}
+
+static void touch_list(List* list)
+{
+	ListElement* current = NULL;
+
+	if (list == NULL)
+		return;
+	while (ListNextElement(list, &current) != NULL)
+		sink += *(int*)current->content;
+}
 
 int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 {
@@ -66,19 +115,19 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 	{
 	case CONNACK:
 		if ((pack = MQTTPacket_connack(MQTTVersion, header.byte, buf, datalen)) != NULL)
+		{
+			touch_properties(&((Connack*)pack)->properties);
 			MQTTPacket_freeConnack(pack);
+		}
 		break;
 	case PUBLISH:
 		if ((pack = MQTTPacket_publish(MQTTVersion, header.byte, buf, datalen)) != NULL)
 		{
 			Publish* publish = pack;
+			touch(publish->topic, publish->topiclen);
 			/* the payload points into the input buffer: check it is within it */
-			if (publish->payloadlen > 0)
-			{
-				volatile char c = publish->payload[0];
-				c = publish->payload[publish->payloadlen - 1];
-				(void)c;
-			}
+			touch(publish->payload, publish->payloadlen);
+			touch_properties(&publish->properties);
 			MQTTPacket_freePublish(pack);
 		}
 		break;
@@ -87,22 +136,36 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
 	case PUBREL:
 	case PUBCOMP:
 		if ((pack = MQTTPacket_ack(MQTTVersion, header.byte, buf, datalen)) != NULL)
+		{
+			touch_properties(&((Ack*)pack)->properties);
 			MQTTPacket_freeAck(pack);
+		}
 		break;
 	case SUBACK:
 		if ((pack = MQTTPacket_suback(MQTTVersion, header.byte, buf, datalen)) != NULL)
+		{
+			touch_list(((Suback*)pack)->qoss);
+			touch_properties(&((Suback*)pack)->properties);
 			MQTTPacket_freeSuback(pack);
+		}
 		break;
 	case UNSUBACK:
 		if ((pack = MQTTPacket_unsuback(MQTTVersion, header.byte, buf, datalen)) != NULL)
+		{
+			touch_list(((Unsuback*)pack)->reasonCodes);
+			touch_properties(&((Unsuback*)pack)->properties);
 			MQTTPacket_freeUnsuback(pack);
+		}
 		break;
 	case DISCONNECT:
 	case AUTH:
 		/* only MQTT 5 servers send these */
 		if (MQTTVersion >= MQTTVERSION_5 &&
 				(pack = MQTTPacket_ack(MQTTVersion, header.byte, buf, datalen)) != NULL)
+		{
+			touch_properties(&((Ack*)pack)->properties);
 			MQTTPacket_freeAck(pack);
+		}
 		break;
 	default:
 		break;

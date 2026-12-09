@@ -6,6 +6,14 @@ libFuzzer targets for the code that parses data received from a server:
   the acks, SUBACK, UNSUBACK, DISCONNECT and AUTH), for MQTT 3.1, 3.1.1 and 5.
 - `fuzz_mqtt_properties.c`: MQTT 5 property lists, read and then written out and copied
   again; and the UTF-8 validator.
+- `fuzz_websocket_upgrade.c`: the server's response to the WebSocket upgrade request,
+  checked by `WebSocket_upgrade()`: the HTTP status and the `Connection` and
+  `Sec-WebSocket-Accept` headers.
+
+Each target is built twice: with `PAHO_HIGH_PERFORMANCE`, so that the sanitizers see every
+allocation, and as `<target>_heap` with the library's default configuration, whose
+allocations go through the heap tracking in `Heap.c`. `heap_tracking.c` initializes the
+heap tracking in the `_heap` targets.
 
 They are built and run by ClusterFuzzLite, which uses the OSS-Fuzz toolchain. The build is
 in `.clusterfuzzlite/`, and the workflow is `.github/workflows/fuzz.yml`, which runs only
