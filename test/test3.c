@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2012, 2025 IBM Corp., Ian Craggs and others
+ * Copyright (c) 2012, 2026 IBM Corp., Ian Craggs and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,9 +10,17 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Allan Stockdill-Mander - initial API and implementation and/or initial documentation
  *    Ian Craggs - add SSL options NULL test
+ *    Ian Craggs - don't overrun the failure output buffer when many asserts fail
  *******************************************************************************/
 
 /**
@@ -400,8 +408,18 @@ int myassert(char* filename, int lineno, char* description, int value, char* for
 		vprintf(format, args);
 		va_end(args);
 
-		cur_output += sprintf(cur_output, "<failure type=\"%s\">file %s, line %d </failure>\n",
-                        description, filename, lineno);
+		{
+			/* add the failure to output only if it fits whole, so a burst of failures can't overrun
+			 * it and the XML stays well formed; it has been printed above either way */
+			size_t left = sizeof(output) - (cur_output - output);
+			int len = snprintf(cur_output, left, "<failure type=\"%s\">file %s, line %d </failure>\n",
+					description, filename, lineno);
+
+			if (len < 0 || (size_t)len >= left) /* _snprintf returns -1 and doesn't terminate when it truncates */
+				*cur_output = '\0';
+			else
+				cur_output += len;
+		}
 	}
 	else
 		MyLog(LOGA_DEBUG, "Assertion succeeded, file %s, line %d, description: %s", filename, lineno, description);
