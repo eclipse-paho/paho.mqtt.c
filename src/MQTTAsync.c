@@ -45,6 +45,7 @@
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - refactor to reduce module size
  *    Ian Craggs - don't let a connect change the connect data of one in progress
+ *    Ian Craggs - don't copy an empty payload, and reject a bad payload or length - issue #1766
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -1312,6 +1313,10 @@ static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int pa
 		rc = MQTTASYNC_BAD_UTF8_STRING;
 	else if (qos < 0 || qos > 2)
 		rc = MQTTASYNC_BAD_QOS;
+	else if (payloadlen < 0)
+		rc = MQTTASYNC_FAILURE;
+	else if (payload == NULL && payloadlen > 0)
+		rc = MQTTASYNC_NULL_PARAMETER;
 	else if (qos > 0 && (msgid = MQTTAsync_assignMsgId(m)) == 0)
 		rc = MQTTASYNC_NO_MORE_MSGIDS;
 	else if (m->createOptions &&
@@ -1366,14 +1371,19 @@ static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int pa
 		goto exit;
 	}
 	pub->command.details.pub.payloadlen = payloadlen;
-	if ((pub->command.details.pub.payload = malloc(payloadlen)) == NULL)
+	/* an empty payload stays NULL: the caller's may be NULL, which memcpy doesn't allow
+	 * even for a length of 0, and malloc(0) may return NULL */
+	if (payloadlen > 0)
 	{
-		free(pub->command.details.pub.destinationName);
-		free(pub);
-		rc = PAHO_MEMORY_ERROR;
-		goto exit;
+		if ((pub->command.details.pub.payload = malloc(payloadlen)) == NULL)
+		{
+			free(pub->command.details.pub.destinationName);
+			free(pub);
+			rc = PAHO_MEMORY_ERROR;
+			goto exit;
+		}
+		memcpy(pub->command.details.pub.payload, payload, payloadlen);
 	}
-	memcpy(pub->command.details.pub.payload, payload, payloadlen);
 	pub->command.details.pub.qos = qos;
 	pub->command.details.pub.retained = retained;
 	rc = MQTTAsync_addCommand(pub, sizeof(pub));

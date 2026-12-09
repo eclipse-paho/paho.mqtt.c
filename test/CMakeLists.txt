@@ -3838,3 +3838,62 @@ if(NOT WIN32)
 		endif()
 	endforeach()
 endif()
+
+# Issue 1766: an empty publish with a NULL payload, and bad payloads, in MQTTAsync
+if(PAHO_BUILD_STATIC)
+	add_executable(test_issue1766-static test_issue1766.c)
+	target_link_libraries(test_issue1766-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1766-1-mqtt311-empty-null-payloads-static
+		COMMAND "test_issue1766-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1766-2-mqtt5-empty-null-payloads-static
+		COMMAND "test_issue1766-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1766-3-bad-payloads-rejected-static
+		COMMAND "test_issue1766-static" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1766-4-empty-payload-persisted-static
+		COMMAND "test_issue1766-static" "--test_no" "4" "--connection" ${MQTT_TEST_BROKER}
+	)
+	set_tests_properties(
+		test_issue1766-1-mqtt311-empty-null-payloads-static
+		test_issue1766-2-mqtt5-empty-null-payloads-static
+		test_issue1766-3-bad-payloads-rejected-static
+		test_issue1766-4-empty-payload-persisted-static
+		PROPERTIES TIMEOUT 120
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_issue1766 test_issue1766.c)
+	target_link_libraries(test_issue1766 paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_issue1766-1-mqtt311-empty-null-payloads
+		COMMAND "test_issue1766" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1766-2-mqtt5-empty-null-payloads
+		COMMAND "test_issue1766" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1766-3-bad-payloads-rejected
+		COMMAND "test_issue1766" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
+	)
+	add_test(
+		NAME test_issue1766-4-empty-payload-persisted
+		COMMAND "test_issue1766" "--test_no" "4" "--connection" ${MQTT_TEST_BROKER}
+	)
+	set_tests_properties(
+		test_issue1766-1-mqtt311-empty-null-payloads
+		test_issue1766-2-mqtt5-empty-null-payloads
+		test_issue1766-3-bad-payloads-rejected
+		test_issue1766-4-empty-payload-persisted
+		PROPERTIES TIMEOUT 120
+	)
+endif()
