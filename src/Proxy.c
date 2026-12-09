@@ -316,6 +316,11 @@ void Proxy_specialChars(char* p0, char* p1, b64_size_t *basic_auth_in_len)
 			/* 3 input char => 1 output char */
 			*basic_auth_in_len -= 2;
 		}
+		else
+		{
+			/* '%' not followed by 2 hexa digits: copy it literally */
+			*p0++ = *p1++;
+		}
 	}
 	*p0 = 0x0;
 }
