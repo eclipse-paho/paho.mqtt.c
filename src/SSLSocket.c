@@ -27,6 +27,7 @@
  *    Ian Craggs - fix for issues #155, #160
  *    Kilian von Pflugk - load Windows CA
  *    Ian Craggs - report a failed SSL_CTX_new() as a failure, from the report in PR #1726
+ *    Ian Craggs - fail a read when no buffer can be allocated for it
  *******************************************************************************/
 
 /**
@@ -983,7 +984,10 @@ char *SSLSocket_getdata(SSL* ssl, SOCKET socket, size_t bytes, size_t* actual_le
 	}
 
 	if ((buf = SocketBuffer_getQueuedData(socket, bytes, actual_len)) == NULL)
+	{
+		*rc = SOCKET_ERROR; /* no buffer for the data */
 		goto exit;
+	}
 
 	if (*actual_len != bytes)
 	{

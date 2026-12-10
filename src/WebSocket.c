@@ -23,8 +23,12 @@
  *    Ian Craggs - fix for one MQTT packet spread over >1 ws frame
  *    Sven Gambel - move WebSocket proxy support to generic proxy support
  *    Ian Craggs - free the HTTP headers buffer when the handshake buffer can't be allocated - issue #1683
+ *    Ian Craggs - handle received control frames on their own, and keep the received frames of each
+ *                 connection apart
+ *    Ian Craggs - refuse websocket frames and messages longer than the largest MQTT packet
  *******************************************************************************/
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -161,16 +165,31 @@ struct ws_frame
 	size_t pos; /**< current position within the buffer */
 };
 
-/** Current frame being processed */
-struct ws_frame *last_frame = NULL;
+/**
+ * The websocket data received on one connection, and not yet processed.  Each connection
+ * has its own, so that data received from one server can never be read on, or sent to,
+ * another connection.
+ */
+struct ws_receive_state
+{
+	List* in_frames; /**< the data of the websocket messages received, to be processed */
+	struct ws_frame* last_frame; /**< the frame whose data WebSocket_getdata last returned */
+	char* frame_buffer; /**< the raw data of the websocket frame being read */
+	size_t frame_buffer_len; /**< the size of frame_buffer */
+	size_t frame_buffer_index; /**< the position in frame_buffer of the next data to return */
+	size_t frame_buffer_data_len; /**< the amount of data in frame_buffer */
+};
 
-/** Holds any received websocket frames, to be process */
-static List* in_frames = NULL;
+/** The largest payload of a control frame (RFC 6455 section 5.5) */
+#define WS_CONTROL_FRAME_MAX 125u
 
-static char * frame_buffer = NULL;
-static size_t frame_buffer_len = 0;
-static size_t frame_buffer_index = 0;
-static size_t frame_buffer_data_len = 0;
+/**
+ * The largest websocket frame, or message not yet processed, which is accepted: the largest
+ * MQTT packet, of 1 byte of fixed header, 4 bytes of remaining length and 268,435,455 bytes.
+ * The whole frame is read into memory, so a longer length is refused, before any memory is
+ * allocated for it.
+ */
+#define WS_MAX_DATA_LENGTH 268435460u
 
 /** Largest HTTP upgrade response header block accepted from the server */
 #define WS_HTTP_RESPONSE_MAX 8192u
@@ -182,12 +201,83 @@ static const char *WebSocket_strcasefind(
 static char *WebSocket_getRawSocketData(
 	networkHandles *net, size_t bytes, size_t* actual_len, int* rc);
 
-static void WebSocket_rewindData( void );
+static void WebSocket_rewindData(networkHandles *net);
 
 static void WebSocket_pong(
 	networkHandles *net, char *app_data, size_t app_data_len);
 
 static int WebSocket_receiveFrame(networkHandles *net, size_t *actual_len);
+
+static struct ws_receive_state* WebSocket_getState(networkHandles *net);
+
+static struct ws_frame* WebSocket_firstFrame(networkHandles *net);
+
+
+/**
+ * Gets the receive state of a connection, creating it if it doesn't exist yet
+ * @param net the network connection
+ * @return the receive state, or NULL if it couldn't be allocated
+ */
+static struct ws_receive_state* WebSocket_getState(networkHandles *net)
+{
+	if (net->ws_state == NULL)
+	{
+		struct ws_receive_state* state = NULL;
+
+		if ((state = malloc(sizeof(struct ws_receive_state))) == NULL)
+			return NULL;
+		memset(state, '\0', sizeof(struct ws_receive_state));
+		if ((state->in_frames = ListInitialize()) == NULL)
+		{
+			free(state);
+			return NULL;
+		}
+		net->ws_state = state;
+	}
+	return net->ws_state;
+}
+
+
+/**
+ * Gets the first websocket frame received on a connection and not yet processed
+ * @param net the network connection
+ * @return the frame, or NULL if there is none
+ */
+static struct ws_frame* WebSocket_firstFrame(networkHandles *net)
+{
+	struct ws_frame* frame = NULL;
+
+	if (net->ws_state && net->ws_state->in_frames->first)
+		frame = net->ws_state->in_frames->first->content;
+	return frame;
+}
+
+
+/**
+ * Frees the websocket data received on a connection and not yet processed
+ * @param net the network connection
+ */
+void WebSocket_freeState(networkHandles *net)
+{
+	struct ws_receive_state* state = net->ws_state;
+
+	FUNC_ENTRY;
+	if (state)
+	{
+		struct ws_frame* f = NULL;
+
+		while ((f = ListDetachHead(state->in_frames)) != NULL)
+			free(f);
+		ListFree(state->in_frames);
+		if (state->last_frame)
+			free(state->last_frame);
+		if (state->frame_buffer)
+			free(state->frame_buffer);
+		free(state);
+		net->ws_state = NULL;
+	}
+	FUNC_EXIT;
+}
 
 
 /**
@@ -581,6 +671,8 @@ void WebSocket_close(networkHandles *net, int status_code, const char *reason)
 		net->websocket_key = NULL;
 	}
 exit:
+	/* the data received on this connection is of no use to the next one */
+	WebSocket_freeState(net);
 	FUNC_EXIT;
 }
 
@@ -603,10 +695,7 @@ int WebSocket_getch(networkHandles *net, char* c)
 	FUNC_ENTRY;
 	if ( net->websocket )
 	{
-		struct ws_frame *frame = NULL;
-
-		if ( in_frames && in_frames->first )
-			frame = in_frames->first->content;
+		struct ws_frame *frame = WebSocket_firstFrame(net);
 
 		if ( !frame  || frame->len == frame->pos )
 		{
@@ -616,8 +705,7 @@ int WebSocket_getch(networkHandles *net, char* c)
 				goto exit;
 
 			/* we got a frame, let take off the top of queue */
-			if ( in_frames->first )
-				frame = in_frames->first->content;
+			frame = WebSocket_firstFrame(net);
 		}
 
 		/* set current working frame */
@@ -628,6 +716,8 @@ int WebSocket_getch(networkHandles *net, char* c)
 			*c = buf[frame->pos++];
 			rc = TCPSOCKET_COMPLETE;
 		}
+		else
+			rc = TCPSOCKET_INTERRUPTED; /* a message with no data: no byte yet */
 	}
 #if defined(OPENSSL)
 	else if ( net->ssl )
@@ -641,26 +731,29 @@ exit:
 	return rc;
 }
 
-size_t WebSocket_framePos()
+/**
+ * Gets the read position in the websocket data received on a connection
+ * @param net the network connection
+ * @return the position, to be restored by WebSocket_framePosSeekTo
+ */
+size_t WebSocket_framePos(networkHandles *net)
 {
-	if ( in_frames && in_frames->first )
-	{
-		struct ws_frame *frame = in_frames->first->content;
-		return frame->pos;
-	}
-	else
-	{
-		return 0;
-	}
+	struct ws_frame *frame = WebSocket_firstFrame(net);
+
+	return frame ? frame->pos : 0;
 }
 
-void WebSocket_framePosSeekTo(size_t pos)
+/**
+ * Sets the read position in the websocket data received on a connection
+ * @param net the network connection
+ * @param pos the position, from WebSocket_framePos
+ */
+void WebSocket_framePosSeekTo(networkHandles *net, size_t pos)
 {
-	if ( in_frames && in_frames->first )
-	{
-		struct ws_frame *frame = in_frames->first->content;
+	struct ws_frame *frame = WebSocket_firstFrame(net);
+
+	if (frame)
 		frame->pos = pos;
-	}
 }
 
 /**
@@ -684,14 +777,11 @@ char *WebSocket_getdata(networkHandles *net, size_t bytes, size_t* actual_len)
 	FUNC_ENTRY;
 	if ( net->websocket )
 	{
-		struct ws_frame *frame = NULL;
+		struct ws_frame *frame = WebSocket_firstFrame(net);
 
 		if ( bytes == 0u )
 		{
 			/* done with current frame, move it to last frame */
-			if ( in_frames && in_frames->first )
-				frame = in_frames->first->content;
-
 			/* return the data from the next frame, if we have one */
 			if ( frame  && frame->pos == frame->len )
 			{
@@ -699,24 +789,20 @@ char *WebSocket_getdata(networkHandles *net, size_t bytes, size_t* actual_len)
 					sizeof(struct ws_frame) + frame->pos;
 				*actual_len = frame->len - frame->pos;
 
-				if ( last_frame )
-					free( last_frame );
-				last_frame = ListDetachHead(in_frames);
+				if ( net->ws_state->last_frame )
+					free( net->ws_state->last_frame );
+				net->ws_state->last_frame = ListDetachHead(net->ws_state->in_frames);
 			}
 			goto exit;
 		}
-
-		/* look at the first websocket frame */
-		if ( in_frames && in_frames->first )
-			frame = in_frames->first->content;
 
 		/* no current frame, so let's go receive one for the network */
 		if ( !frame )
 		{
 			rc = WebSocket_receiveFrame( net, actual_len );
 
-			if ( rc == TCPSOCKET_COMPLETE && in_frames && in_frames->first)
-				frame = in_frames->first->content;
+			if ( rc == TCPSOCKET_COMPLETE )
+				frame = WebSocket_firstFrame(net);
 		}
 
 		if ( frame )
@@ -725,29 +811,34 @@ char *WebSocket_getdata(networkHandles *net, size_t bytes, size_t* actual_len)
 			*actual_len = frame->len - frame->pos; /* use the rest of the frame */
 
 
-			while (*actual_len < bytes) {
+			while (*actual_len < bytes)
+			{
 				rc = WebSocket_receiveFrame(net, actual_len);
 
-				if (rc != TCPSOCKET_COMPLETE) {
+				/* refresh pointers: the frame can have been moved by realloc, or freed with
+				 * the connection's state when the server closed the websocket connection */
+				if ((frame = WebSocket_firstFrame(net)) == NULL)
+				{
+					rv = NULL;
+					*actual_len = 0;
 					goto exit;
 				}
-
-				/* refresh pointers */
-				frame = in_frames->first->content;
 				rv = (char *)frame + sizeof(struct ws_frame) + frame->pos;
 				*actual_len = frame->len - frame->pos; /* use the rest of the frame */
 
+				if (rc != TCPSOCKET_COMPLETE && *actual_len < bytes)
+					goto exit;
 			} /* end while */
 
 			if (*actual_len > bytes)
 			{
 				frame->pos += bytes;
 			}
-			else if (*actual_len == bytes && in_frames)
+			else if (*actual_len == bytes)
 			{
-				if ( last_frame )
-					free( last_frame );
-				last_frame = ListDetachHead(in_frames);
+				if ( net->ws_state->last_frame )
+					free( net->ws_state->last_frame );
+				net->ws_state->last_frame = ListDetachHead(net->ws_state->in_frames);
 			}
 		}
 	}
@@ -763,13 +854,18 @@ exit:
 	return rv;
 }
 
-void WebSocket_rewindData( void )
+void WebSocket_rewindData(networkHandles *net)
 {
-	frame_buffer_index = 0;
+	if (net->ws_state)
+		net->ws_state->frame_buffer_index = 0;
 }
 
 /**
  * reads raw socket data for underlying layers
+ *
+ * The data is kept in the frame buffer of the connection until the frame
+ * it belongs to has been read completely, so that the frame can be read
+ * again from its start when it arrives in more than one piece.
  *
  * @param[in]      net                 network connection
  * @param[in]      bytes               number of bytes to read, 0 to complete packet
@@ -780,28 +876,34 @@ void WebSocket_rewindData( void )
 char *WebSocket_getRawSocketData(networkHandles *net, size_t bytes, size_t* actual_len, int* rc)
 {
 	char *rv = NULL;
+	struct ws_receive_state* state = NULL;
 
 	size_t bytes_requested = bytes;
 
 	FUNC_ENTRY;
+	*actual_len = 0;
+	if ((state = WebSocket_getState(net)) == NULL)
+	{
+		*rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+
 	if (bytes > 0)
 	{
-		if (frame_buffer_data_len - frame_buffer_index >= bytes)
+		if (state->frame_buffer_data_len - state->frame_buffer_index >= bytes)
 		{
 			*actual_len = bytes;
-			rv = frame_buffer + frame_buffer_index;
-			frame_buffer_index += bytes;
+			rv = state->frame_buffer + state->frame_buffer_index;
+			state->frame_buffer_index += bytes;
 			*rc = (int)bytes;
 			goto exit;
 		}
 		else
 		{
-			bytes = bytes - (frame_buffer_data_len - frame_buffer_index);
+			bytes = bytes - (state->frame_buffer_data_len - state->frame_buffer_index);
 		}
 	}
 
-	*actual_len = 0;
-	
 	// not enough data in the buffer, get data from socket
 #if defined(OPENSSL)
 	if ( net->ssl )
@@ -810,7 +912,8 @@ char *WebSocket_getRawSocketData(networkHandles *net, size_t bytes, size_t* actu
 #endif
 		rv = Socket_getdata(net->socket, bytes, actual_len, rc);
 
-	if (*rc == 0)
+	/* with 0 bytes, the socket layer doesn't set rc */
+	if (bytes > 0 && *rc == 0)
 	{
 		*rc = SOCKET_ERROR;
 		goto exit;
@@ -819,59 +922,62 @@ char *WebSocket_getRawSocketData(networkHandles *net, size_t bytes, size_t* actu
 	// clear buffer
 	if (bytes == 0)
 	{
-		frame_buffer_index = 0;
-		frame_buffer_data_len = 0;
-		frame_buffer_len = 0;
-		
-		if (frame_buffer)
+		state->frame_buffer_index = 0;
+		state->frame_buffer_data_len = 0;
+		state->frame_buffer_len = 0;
+
+		if (state->frame_buffer)
 		{
-			free (frame_buffer);
-			frame_buffer = NULL;
+			free (state->frame_buffer);
+			state->frame_buffer = NULL;
 		}
 	}
 	// append data to the buffer
 	else if (rv != NULL && *actual_len != 0U)
 	{
 		// no buffer allocated
-		if (!frame_buffer)
+		if (!state->frame_buffer)
 		{
-			if ((frame_buffer = (char *)malloc(*actual_len)) == NULL)
+			if ((state->frame_buffer = (char *)malloc(*actual_len)) == NULL)
 			{
 				rv = NULL;
 				goto exit;
 			}
-			memcpy(frame_buffer, rv, *actual_len);
+			memcpy(state->frame_buffer, rv, *actual_len);
 
-			frame_buffer_index = 0;
-			frame_buffer_data_len = *actual_len;
-			frame_buffer_len = *actual_len;
+			state->frame_buffer_index = 0;
+			state->frame_buffer_data_len = *actual_len;
+			state->frame_buffer_len = *actual_len;
 		}
 		// buffer size is big enough
-		else if (frame_buffer_data_len + *actual_len < frame_buffer_len)
+		else if (state->frame_buffer_data_len + *actual_len < state->frame_buffer_len)
 		{
-			memcpy(frame_buffer + frame_buffer_data_len, rv, *actual_len);
-			frame_buffer_data_len += *actual_len;
+			memcpy(state->frame_buffer + state->frame_buffer_data_len, rv, *actual_len);
+			state->frame_buffer_data_len += *actual_len;
 		}
 		// resize buffer
 		else
 		{
-			void* newPtr = realloc(frame_buffer, frame_buffer_data_len + *actual_len);
+			void* newPtr = realloc(state->frame_buffer, state->frame_buffer_data_len + *actual_len);
 			if (newPtr == NULL)
 			{
-				free(frame_buffer);
-				frame_buffer = NULL;
+				free(state->frame_buffer);
+				state->frame_buffer = NULL;
+				state->frame_buffer_index = 0;
+				state->frame_buffer_data_len = 0;
+				state->frame_buffer_len = 0;
 
 				rv = NULL;
 				goto exit;
 			}
 			else
 			{
-				frame_buffer = newPtr;
+				state->frame_buffer = newPtr;
 			}
-			frame_buffer_len = frame_buffer_data_len + *actual_len;
+			state->frame_buffer_len = state->frame_buffer_data_len + *actual_len;
 
-			memcpy(frame_buffer + frame_buffer_data_len, rv, *actual_len);
-			frame_buffer_data_len += *actual_len;
+			memcpy(state->frame_buffer + state->frame_buffer_data_len, rv, *actual_len);
+			state->frame_buffer_data_len += *actual_len;
 		}
 
 		SocketBuffer_complete(net->socket);
@@ -884,17 +990,17 @@ char *WebSocket_getRawSocketData(networkHandles *net, size_t bytes, size_t* actu
 	// if possible, return data from the buffer
 	if (bytes > 0)
 	{
-		if (frame_buffer_data_len - frame_buffer_index >= bytes)
+		if (state->frame_buffer_data_len - state->frame_buffer_index >= bytes)
 		{
 			*actual_len = bytes;
-			rv = frame_buffer + frame_buffer_index;
-			frame_buffer_index += bytes;
+			rv = state->frame_buffer + state->frame_buffer_index;
+			state->frame_buffer_index += bytes;
 		}
 		else
 		{
-			*actual_len = frame_buffer_data_len - frame_buffer_index;
-			rv = frame_buffer + frame_buffer_index;
-			frame_buffer_index += *actual_len;
+			*actual_len = state->frame_buffer_data_len - state->frame_buffer_index;
+			rv = state->frame_buffer + state->frame_buffer_index;
+			state->frame_buffer_index += *actual_len;
 		}
 	}
 
@@ -1028,6 +1134,11 @@ exit:
  * Copes with socket reads returning partial websocket frames by using the
  * SocketBuffer mechanism.
  *
+ * The payloads of data frames are added to the data of the connection which
+ * hasn't been processed yet.  Control frames (ping, pong and close) can come
+ * between the frames of a message, and are handled on their own: their
+ * payloads are never added to, and they never free, that data.
+ *
  * @param[in]      net                 network connection
  * @param[out]     actual_len          amount of data actually read
  *
@@ -1037,34 +1148,80 @@ exit:
  */
 int WebSocket_receiveFrame(networkHandles *net, size_t *actual_len)
 {
+	static char no_data[1] = {0}; /* the payload of a frame which has none */
+	struct ws_receive_state *state = NULL;
 	struct ws_frame *res = NULL;
 	int rc = TCPSOCKET_COMPLETE;
-	int opcode = 0;
+	int is_final = 0;
 
 	FUNC_ENTRY;
-	if ( !in_frames )
-		in_frames = ListInitialize();
-
-	/* see if there is frame currently on queue */
-	if ( in_frames->first )
-		res = in_frames->first->content;
-
-	opcode = WebSocket_OP_BINARY;
-	do
+	if ((state = WebSocket_getState(net)) == NULL)
 	{
-		/* obtain all frames in the sequence */
-		int is_final = 0;
-		while (is_final == 0)
-		{
-			char *b;
-			size_t len = 0u;
-			int tmp_opcode;
-			int has_mask;
-			size_t cur_len = 0u;
-			uint8_t mask[4] = {0u, 0u, 0u, 0u};
-			size_t payload_len;
-			int rcs; /* socket return code */
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 
+	/* see if there is frame currently on queue: the data received is added to it */
+	res = WebSocket_firstFrame(net);
+
+	/* obtain all frames of a message, and any control frames between them */
+	while (is_final == 0)
+	{
+		char *b;
+		size_t len = 0u;
+		int opcode;
+		int is_control;
+		int has_mask;
+		uint8_t mask[4] = {0u, 0u, 0u, 0u};
+		size_t payload_len;
+		int rcs; /* socket return code */
+
+		b = WebSocket_getRawSocketData(net, 2u, &len, &rcs);
+		if (rcs == SOCKET_ERROR)
+		{
+			rc = rcs;
+			goto exit;
+		}
+		if (!b)
+		{
+			rc = TCPSOCKET_INTERRUPTED;
+			goto exit;
+		} else if (len < 2u)
+		{
+			rc = TCPSOCKET_INTERRUPTED;
+			goto exit;
+		}
+
+		/* 1st byte */
+		is_final = (b[0] & 0xFF) >> 7;
+		opcode = (b[0] & 0x0F);
+
+		/* invalid websocket packet must return error */
+		if (opcode > WebSocket_OP_PONG ||
+		    (opcode > WebSocket_OP_BINARY &&
+		     opcode < WebSocket_OP_CLOSE))
+		{
+			rc = SOCKET_ERROR;
+			goto exit;
+		}
+		is_control = (opcode >= WebSocket_OP_CLOSE);
+
+		/* 2nd byte */
+		has_mask = (b[1] & 0xFF) >> 7;
+		payload_len = (b[1] & 0x7F);
+
+		/* control frames must not be fragmented, and have at most 125 bytes of payload */
+		if (is_control && (!is_final || payload_len > WS_CONTROL_FRAME_MAX))
+		{
+			rc = SOCKET_ERROR;
+			goto exit;
+		}
+
+		/* determine payload length */
+		if (payload_len == 126)
+		{
+			/* If 126, the following 2 bytes interpreted as a
+				  16-bit unsigned integer are the payload length. */
 			b = WebSocket_getRawSocketData(net, 2u, &len, &rcs);
 			if (rcs == SOCKET_ERROR)
 			{
@@ -1073,113 +1230,94 @@ int WebSocket_receiveFrame(networkHandles *net, size_t *actual_len)
 			}
 			if (!b)
 			{
-				rc = TCPSOCKET_INTERRUPTED;
+				rc = SOCKET_ERROR;
 				goto exit;
 			} else if (len < 2u)
 			{
 				rc = TCPSOCKET_INTERRUPTED;
 				goto exit;
 			}
+			/* convert from big endian 16 to host: b isn't aligned, so copy it */
+			{
+				uint16_t len16;
 
-			/* 1st byte */
-			is_final = (b[0] & 0xFF) >> 7;
-			tmp_opcode = (b[0] & 0x0F);
+				memcpy(&len16, b, sizeof(len16));
+				payload_len = be16toh(len16);
+			}
+		} else if (payload_len == 127)
+		{
+			/* If 127, the following 8 bytes interpreted as a 64-bit unsigned integer (the
+				 most significant bit MUST be 0) are the payload length */
+			b = WebSocket_getRawSocketData(net, 8u, &len, &rcs);
+			if (rcs == SOCKET_ERROR)
+			{
+				rc = rcs;
+				goto exit;
+			}
+			if (!b)
+			{
+				rc = SOCKET_ERROR;
+				goto exit;
+			} else if (len < 8u)
+			{
+				rc = TCPSOCKET_INTERRUPTED;
+				goto exit;
+			}
+			/* convert from big-endian 64 to host: b isn't aligned, so copy it */
+			{
+				uint64_t len64;
 
-			if (tmp_opcode) /* not a continuation frame */
-				opcode = tmp_opcode;
+				memcpy(&len64, b, sizeof(len64));
+				len64 = be64toh(len64);
+				/* check before converting to size_t, which can be 32 bits.  This also refuses
+				 * a length with the most significant bit set */
+				if (len64 > WS_MAX_DATA_LENGTH)
+				{
+					Log(LOG_ERROR, -1, "WebSocket frame of %" PRIu64 " bytes is too long", len64);
+					rc = SOCKET_ERROR;
+					goto exit;
+				}
+				payload_len = (size_t)len64;
+			}
+		}
 
-			/* invalid websocket packet must return error */
-			if (opcode < WebSocket_OP_CONTINUE ||
-			    opcode > WebSocket_OP_PONG ||
-			    (opcode > WebSocket_OP_BINARY &&
-			     opcode < WebSocket_OP_CLOSE))
+		/* the data of a message, with any not yet processed, must not be longer than the limit either */
+		if (!is_control && res && (res->len - res->pos) > WS_MAX_DATA_LENGTH - payload_len)
+		{
+			Log(LOG_ERROR, -1, "WebSocket message of more than %u bytes is too long", WS_MAX_DATA_LENGTH);
+			rc = SOCKET_ERROR;
+			goto exit;
+		}
+
+		if (has_mask)
+		{
+			b = WebSocket_getRawSocketData(net, 4u, &len, &rcs);
+			if (rcs == SOCKET_ERROR)
+			{
+				rc = rcs;
+				goto exit;
+			}
+			if (!b)
 			{
 				rc = SOCKET_ERROR;
 				goto exit;
 			}
-
-			/* 2nd byte */
-			has_mask = (b[1] & 0xFF) >> 7;
-			payload_len = (b[1] & 0x7F);
-
-			/* determine payload length */
-			if (payload_len == 126)
+			if (len < 4u)
 			{
-				/* If 126, the following 2 bytes interpreted as a
-					  16-bit unsigned integer are the payload length. */
-				b = WebSocket_getRawSocketData(net, 2u, &len, &rcs);
-				if (rcs == SOCKET_ERROR)
-				{
-					rc = rcs;
-					goto exit;
-				}
-				if (!b)
-				{
-					rc = SOCKET_ERROR;
-					goto exit;
-				} else if (len < 2u)
-				{
-					rc = TCPSOCKET_INTERRUPTED;
-					goto exit;
-				}
-				/* convert from big endian 16 to host: b isn't aligned, so copy it */
-				{
-					uint16_t len16;
-
-					memcpy(&len16, b, sizeof(len16));
-					payload_len = be16toh(len16);
-				}
-			} else if (payload_len == 127)
-			{
-				/* If 127, the following 8 bytes interpreted as a 64-bit unsigned integer (the
-					 most significant bit MUST be 0) are the payload length */
-				b = WebSocket_getRawSocketData(net, 8u, &len, &rcs);
-				if (rcs == SOCKET_ERROR)
-				{
-					rc = rcs;
-					goto exit;
-				}
-				if (!b)
-				{
-					rc = SOCKET_ERROR;
-					goto exit;
-				} else if (len < 8u)
-				{
-					rc = TCPSOCKET_INTERRUPTED;
-					goto exit;
-				}
-				/* convert from big-endian 64 to host: b isn't aligned, so copy it */
-				{
-					uint64_t len64;
-
-					memcpy(&len64, b, sizeof(len64));
-					payload_len = (size_t) be64toh(len64);
-				}
+				rc = TCPSOCKET_INTERRUPTED;
+				goto exit;
 			}
+			memcpy(&mask[0], b, sizeof(uint32_t));
+		}
 
-			if (has_mask)
-			{
-				uint8_t mask[4];
-				b = WebSocket_getRawSocketData(net, 4u, &len, &rcs);
-				if (rcs == SOCKET_ERROR)
-				{
-					rc = rcs;
-					goto exit;
-				}
-				if (!b)
-				{
-					rc = SOCKET_ERROR;
-					goto exit;
-				}
-				if (len < 4u)
-				{
-					rc = TCPSOCKET_INTERRUPTED;
-					goto exit;
-				}
-				memcpy(&mask[0], b, sizeof(uint32_t));
-			}
-
-			/* use the socket buffer to read in the whole websocket frame */
+		/* use the socket buffer to read in the whole websocket frame */
+		if (payload_len == 0u)
+		{
+			b = no_data;
+			len = 0u;
+		}
+		else
+		{
 			b = WebSocket_getRawSocketData(net, payload_len, &len, &rcs);
 			if (rcs == SOCKET_ERROR)
 			{
@@ -1196,83 +1334,86 @@ int WebSocket_receiveFrame(networkHandles *net, size_t *actual_len)
 				rc = TCPSOCKET_INTERRUPTED;
 				goto exit;
 			}
+		}
 
-			/* unmask data */
-			if (has_mask)
+		/* unmask data */
+		if (has_mask)
+		{
+			size_t i;
+			for (i = 0u; i < payload_len; ++i)
+				b[i] ^= mask[i % 4];
+		}
+
+		if (is_control)
+		{
+			if (opcode == WebSocket_OP_CLOSE)
 			{
-				size_t i;
-				for (i = 0u; i < payload_len; ++i)
-					b[i] ^= mask[i % 4];
+				/* server end closed websocket connection.  This frees the
+				 * connection's state, so nothing in it can be used after this */
+				WebSocket_close(net, WebSocket_CLOSE_GOING_AWAY, NULL);
+				rc = SOCKET_ERROR; /* closes socket */
+				goto exit;
 			}
-
-			if (res)
-				cur_len = res->len;
+			/* respond to a "ping" with a "pong", with the ping's payload only */
+			if (opcode == WebSocket_OP_PING)
+				WebSocket_pong(net, b, len);
+			is_final = 0; /* the frames of the message can follow */
+		}
+		else
+		{
+			size_t cur_len = 0u;
 
 			if (res == NULL)
 			{
-				if ((res = malloc(sizeof(struct ws_frame) + cur_len + len)) == NULL)
+				/* queue the frame now, so that it isn't lost if the next frame is incomplete */
+				if ((res = malloc(sizeof(struct ws_frame) + len)) == NULL)
 				{
 					rc = PAHO_MEMORY_ERROR;
 					goto exit;
 				}
 				res->pos = 0u;
-			} else
-			{
-				void *newPtr = realloc(res, sizeof(struct ws_frame) + cur_len + len);
-				if (newPtr == NULL)
+				res->len = 0u;
+				if (ListAppend(state->in_frames, res, sizeof(struct ws_frame) + len) == NULL)
 				{
 					free(res);
 					res = NULL;
-
 					rc = PAHO_MEMORY_ERROR;
 					goto exit;
-				} else
-				{
-					res = newPtr;
 				}
-			}
-			if (in_frames && in_frames->first)
-				in_frames->first->content = res; /* realloc moves the data */
-			memcpy((unsigned char *)res + sizeof(struct ws_frame) + cur_len, b, len);
-			res->len = cur_len + len;
-
-			WebSocket_getRawSocketData(net, 0u, &len, &rcs);
-			if (rcs == SOCKET_ERROR)
+			} else
 			{
-				rc = rcs;
-				goto exit;
+				void *newPtr = NULL;
+
+				cur_len = res->len;
+				/* if realloc fails, res is unchanged and still on the queue */
+				if (cur_len > SIZE_MAX - sizeof(struct ws_frame) - len ||
+						(newPtr = realloc(res, sizeof(struct ws_frame) + cur_len + len)) == NULL)
+				{
+					rc = PAHO_MEMORY_ERROR;
+					goto exit;
+				}
+				res = newPtr;
+				state->in_frames->first->content = res; /* realloc moves the data */
 			}
+			if (len > 0u)
+				memcpy((unsigned char *)res + sizeof(struct ws_frame) + cur_len, b, len);
+			res->len = cur_len + len;
 		}
 
-		if (opcode == WebSocket_OP_PING || opcode == WebSocket_OP_PONG)
+		WebSocket_getRawSocketData(net, 0u, &len, &rcs);
+		if (rcs == SOCKET_ERROR)
 		{
-			/* respond to a "ping" with a "pong" */
-			if (opcode == WebSocket_OP_PING)
-				WebSocket_pong(net,
-				               (char *) res + sizeof(struct ws_frame),
-				               res->len);
-
-			/* discard message */
-			free(res);
-			res = NULL;
-		} else if (opcode == WebSocket_OP_CLOSE)
-		{
-			/* server end closed websocket connection */
-			free(res);
-			WebSocket_close(net, WebSocket_CLOSE_GOING_AWAY, NULL);
-			rc = SOCKET_ERROR; /* closes socket */
+			rc = rcs;
 			goto exit;
 		}
-	} while (opcode == WebSocket_OP_PING || opcode == WebSocket_OP_PONG);
+	}
 
-	if (in_frames->count == 0)
-		ListAppend( in_frames, res, sizeof(struct ws_frame) + res->len);
 	*actual_len = res->len - res->pos;
 
 exit:
 	if (rc == TCPSOCKET_INTERRUPTED)
 	{
-		WebSocket_rewindData();
+		WebSocket_rewindData(net);
 	}
 
 	FUNC_EXIT_RC(rc);
@@ -1314,34 +1455,7 @@ const char *WebSocket_strcasefind(const char *buf, const char *str, size_t len)
 void WebSocket_terminate( void )
 {
 	FUNC_ENTRY;
-	/* clean up and un-processed websocket frames */
-	if ( in_frames )
-	{
-		struct ws_frame *f = ListDetachHead( in_frames );
-		while ( f )
-		{
-			free( f );
-			f = ListDetachHead( in_frames );
-		}
-		ListFree( in_frames );
-		in_frames = NULL;
-	}
-	if ( last_frame )
-	{
-		free( last_frame );
-		last_frame = NULL;
-	}
-	
-	if ( frame_buffer )
-	{
-		free( frame_buffer );
-		frame_buffer = NULL;
-	}
-	
-	frame_buffer_len = 0;
-	frame_buffer_index = 0;
-	frame_buffer_data_len = 0;
-
+	/* the websocket data received is freed with each connection, by WebSocket_close */
 	Socket_outTerminate();
 #if defined(OPENSSL)
 	SSLSocket_terminate();
@@ -1545,7 +1659,7 @@ exit:
 	/* a partially received response stays in the frame buffer; rewind so that
 	 * the next call re-reads it from the beginning */
 	if (rc == TCPSOCKET_INTERRUPTED)
-		WebSocket_rewindData();
+		WebSocket_rewindData(net);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }

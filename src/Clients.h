@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - add SSL support
@@ -17,6 +24,7 @@
  *    Ian Craggs - change will payload to binary
  *    Ian Craggs - password to binary
  *    Ian Craggs - MQTT 5 support
+ *    Ian Craggs - keep the received websocket frames of each connection apart
  *******************************************************************************/
 
 #if !defined(CLIENTS_H)
@@ -75,6 +83,9 @@ typedef struct
 	int qos;
 } willMessages;
 
+/** websocket data received on one connection, but not yet processed (WebSocket.c) */
+struct ws_receive_state;
+
 typedef struct
 {
 	SOCKET socket;
@@ -91,6 +102,7 @@ typedef struct
 	char *http_proxy_auth;
 	int websocket; /**< socket has been upgraded to use web sockets */
 	char *websocket_key;
+	struct ws_receive_state* ws_state; /**< websocket frames received on this connection, NULL until needed */
 	const MQTTClient_nameValue* httpHeaders;
 } networkHandles;
 

@@ -25,6 +25,7 @@
  *    Ian Craggs - issue #217
  *    Ian Craggs - fix for issue #186
  *    Ian Craggs - remove StackTrace print debugging calls
+ *    Ian Craggs - fail a read when no buffer can be allocated for it
  *******************************************************************************/
 
 /**
@@ -1011,7 +1012,11 @@ char *Socket_getdata(SOCKET socket, size_t bytes, size_t* actual_len, int *rc)
 		goto exit;
 	}
 
-	buf = SocketBuffer_getQueuedData(socket, bytes, actual_len);
+	if ((buf = SocketBuffer_getQueuedData(socket, bytes, actual_len)) == NULL)
+	{
+		*rc = SOCKET_ERROR; /* no buffer for the data */
+		goto exit;
+	}
 
 	if ((*rc = recv(socket, buf + (*actual_len), (int)(bytes - (*actual_len)), 0)) == SOCKET_ERROR)
 	{
