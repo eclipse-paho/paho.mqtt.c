@@ -2866,7 +2866,7 @@ endif()
 
 # An MQTT 5 subscribeMany freed while still queued must free its subscribe options too
 if(PAHO_BUILD_STATIC)
-	add_executable(test_subscribe_optlist-static test_subscribe_optlist.c)
+	add_executable(test_subscribe_optlist-static test_subscribe_optlist.c mqtt_server.c test_thread.c)
 	target_link_libraries(test_subscribe_optlist-static paho-mqtt3a-static ${LIBS_SYSTEM})
 
 	add_test(
@@ -2876,7 +2876,7 @@ if(PAHO_BUILD_STATIC)
 endif()
 
 if(PAHO_BUILD_SHARED)
-	add_executable(test_subscribe_optlist test_subscribe_optlist.c)
+	add_executable(test_subscribe_optlist test_subscribe_optlist.c mqtt_server.c test_thread.c)
 	target_link_libraries(test_subscribe_optlist paho-mqtt3a ${LIBS_SYSTEM})
 
 	add_test(
@@ -2892,10 +2892,10 @@ endif()
 if(NOT WIN32)
 	foreach(SUFFIX -static "")
 		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
-			add_executable(test_sync_duplicate_qos2${SUFFIX} test_duplicate_qos2.c)
+			add_executable(test_sync_duplicate_qos2${SUFFIX} test_duplicate_qos2.c mqtt_server.c test_thread.c)
 			target_link_libraries(test_sync_duplicate_qos2${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
 
-			add_executable(test_async_duplicate_qos2${SUFFIX} test_duplicate_qos2.c)
+			add_executable(test_async_duplicate_qos2${SUFFIX} test_duplicate_qos2.c mqtt_server.c test_thread.c)
 			target_link_libraries(test_async_duplicate_qos2${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
 			target_compile_definitions(test_async_duplicate_qos2${SUFFIX} PRIVATE TEST_ASYNC)
 
@@ -3326,7 +3326,7 @@ if(NOT WIN32)
 
 	foreach(SUFFIX -static "")
 		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
-			add_executable(test_proxy_auth${SUFFIX} test_proxy_auth.c)
+			add_executable(test_proxy_auth${SUFFIX} test_proxy_auth.c http_proxy.c test_thread.c)
 			target_link_libraries(test_proxy_auth${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
 
 			foreach(TEST_NO 1 2 3 4)
@@ -3663,10 +3663,10 @@ endif()
 # MQTTAsync libraries can't be linked into one.
 foreach(SUFFIX -static "")
 	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
-		add_executable(test_sync_unexpected_packets${SUFFIX} test_unexpected_packets.c)
+		add_executable(test_sync_unexpected_packets${SUFFIX} test_unexpected_packets.c mqtt_server.c test_thread.c)
 		target_link_libraries(test_sync_unexpected_packets${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
 
-		add_executable(test_async_unexpected_packets${SUFFIX} test_unexpected_packets.c)
+		add_executable(test_async_unexpected_packets${SUFFIX} test_unexpected_packets.c mqtt_server.c test_thread.c)
 		target_link_libraries(test_async_unexpected_packets${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
 		target_compile_definitions(test_async_unexpected_packets${SUFFIX} PRIVATE TEST_ASYNC)
 
@@ -3689,30 +3689,30 @@ endforeach()
 
 # MQTTClient_connect, when the options ask for MQTT 5
 if(PAHO_BUILD_STATIC)
-	add_executable(test_sync_connect_response-static test_sync_connect_response.c)
+	add_executable(test_sync_connect_response-static test_sync_connect_response.c test_thread.c)
 	target_link_libraries(test_sync_connect_response-static paho-mqtt3c-static ${LIBS_SYSTEM})
 
 	add_test(
 		NAME test_sync_connect_response-1-connect-mqtt5-rejected-static
-		COMMAND "test_sync_connect_response-static" "--test_no" "1"
+		COMMAND "test_sync_connect_response-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
 	)
 	add_test(
 		NAME test_sync_connect_response-2-connect5-static
-		COMMAND "test_sync_connect_response-static" "--test_no" "2"
+		COMMAND "test_sync_connect_response-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
 
 if(PAHO_BUILD_SHARED)
-	add_executable(test_sync_connect_response test_sync_connect_response.c)
+	add_executable(test_sync_connect_response test_sync_connect_response.c test_thread.c)
 	target_link_libraries(test_sync_connect_response paho-mqtt3c ${LIBS_SYSTEM})
 
 	add_test(
 		NAME test_sync_connect_response-1-connect-mqtt5-rejected
-		COMMAND "test_sync_connect_response" "--test_no" "1"
+		COMMAND "test_sync_connect_response" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
 	)
 	add_test(
 		NAME test_sync_connect_response-2-connect5
-		COMMAND "test_sync_connect_response" "--test_no" "2"
+		COMMAND "test_sync_connect_response" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
 	)
 endif()
 
@@ -3722,10 +3722,10 @@ endif()
 if(NOT WIN32)
 	foreach(SUFFIX -static "")
 		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
-			add_executable(test_proxy_leak${SUFFIX} test_proxy_leak.c)
+			add_executable(test_proxy_leak${SUFFIX} test_proxy_leak.c http_proxy.c test_thread.c)
 			target_link_libraries(test_proxy_leak${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
 
-			add_executable(test_proxy_leak_async${SUFFIX} test_proxy_leak.c)
+			add_executable(test_proxy_leak_async${SUFFIX} test_proxy_leak.c http_proxy.c test_thread.c)
 			target_link_libraries(test_proxy_leak_async${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
 			target_compile_definitions(test_proxy_leak_async${SUFFIX} PRIVATE TEST_ASYNC)
 
@@ -3791,7 +3791,7 @@ if(NOT WIN32)
 
 	foreach(SUFFIX -static "")
 		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
-			add_executable(test_proxy_connect${SUFFIX} test_proxy_connect.c)
+			add_executable(test_proxy_connect${SUFFIX} test_proxy_connect.c http_proxy.c test_thread.c)
 			target_link_libraries(test_proxy_connect${SUFFIX} ${PROXY_CONNECT_LIB}${SUFFIX} ${LIBS_SYSTEM})
 			if(PAHO_WITH_SSL)
 				target_compile_definitions(test_proxy_connect${SUFFIX} PRIVATE TEST_SSL)
@@ -3814,10 +3814,10 @@ endif()
 if(NOT WIN32)
 	foreach(SUFFIX -static "")
 		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
-			add_executable(test_sync_server_uris${SUFFIX} test_server_uris.c)
+			add_executable(test_sync_server_uris${SUFFIX} test_server_uris.c mqtt_server.c test_thread.c)
 			target_link_libraries(test_sync_server_uris${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
 
-			add_executable(test_async_server_uris${SUFFIX} test_server_uris.c)
+			add_executable(test_async_server_uris${SUFFIX} test_server_uris.c mqtt_server.c test_thread.c)
 			target_link_libraries(test_async_server_uris${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
 			target_compile_definitions(test_async_server_uris${SUFFIX} PRIVATE TEST_ASYNC)
 

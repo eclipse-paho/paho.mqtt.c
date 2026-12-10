@@ -37,7 +37,7 @@
  * URIs, to the tcp:// URI given to create.
  * Test 3: a server URI with an unknown scheme is rejected by connect.
  *
- * The test runs its own minimal MQTT server in a thread, which counts the connections
+ * The test runs its own minimal MQTT server, mqtt_server.c, which counts the connections
  * which start with an MQTT CONNECT and with a WebSocket upgrade request. No broker is
  * needed.
  */
@@ -68,12 +68,11 @@
 #include <time.h>
 #include <errno.h>
 
+#include "mqtt_server.h"
+#include "test_thread.h"
+
 #if !defined(_WINDOWS)
 #include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <pthread.h>
 #include <unistd.h>
 #else
 #include <windows.h>
@@ -201,141 +200,47 @@ void myassert(char* filename, int lineno, char* description, int value,
 #if !defined(_WINDOWS)
 
 /*
- * A minimal MQTT server: it answers a CONNECT with a CONNACK and reads until the
- * client disconnects. It counts the connections which started with a CONNECT and
- * those which started with a WebSocket upgrade request, which it closes.
+ * The test server answers CONNECT with a CONNACK, and counts the connections which
+ * start with a CONNECT, and those which don't, such as with a WebSocket upgrade request.
  */
-struct
-{
-	int listen_fd;
-	int port;
-	pthread_t thread;
-	volatile int mqtt_connects;
-	volatile int websocket_requests;
-	volatile int stopping;
-} server;
-
-void* server_thread(void* arg)
-{
-	int fd;
-
-	while ((fd = accept(server.listen_fd, NULL, NULL)) >= 0)
-	{
-		unsigned char buf[512];
-		int n;
-
-		if (server.stopping) /* the connection from stop_server */
-		{
-			close(fd);
-			break;
-		}
-		n = (int)recv(fd, buf, sizeof(buf), 0);
-
-		if (n > 0 && buf[0] == 0x10) /* CONNECT */
-		{
-			unsigned char connack[] = {0x20, 0x02, 0x00, 0x00};
-
-			server.mqtt_connects++;
-			send(fd, connack, sizeof(connack), 0);
-			while (recv(fd, buf, sizeof(buf), 0) > 0)
-				;
-		}
-		else if (n >= 3 && memcmp(buf, "GET", 3) == 0)
-			server.websocket_requests++;
-		close(fd);
-	}
-	return NULL;
-}
-
-int listen_socket(int* port)
-{
-	struct sockaddr_in addr;
-	socklen_t len = sizeof(addr);
-	int fd;
-
-	if ((fd = (int)socket(AF_INET, SOCK_STREAM, 0)) < 0)
-		return -1;
-	memset(&addr, '\0', sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	if (bind(fd, (struct sockaddr*)&addr, sizeof(addr)) != 0 ||
-		getsockname(fd, (struct sockaddr*)&addr, &len) != 0)
-	{
-		close(fd);
-		return -1;
-	}
-	*port = ntohs(addr.sin_port);
-	return fd;
-}
-
-int start_server(void)
-{
-	server.mqtt_connects = server.websocket_requests = server.stopping = 0;
-	if ((server.listen_fd = listen_socket(&server.port)) < 0 || listen(server.listen_fd, 5) != 0)
-		return -1;
-	return pthread_create(&server.thread, NULL, server_thread, NULL);
-}
-
-/*
- * Stop the server thread by connecting to it, which ends its accept. Closing or shutting
- * down the listening socket doesn't end an accept on macOS, and the close can wait for
- * the accept, so the test hung.
- */
-void stop_server(void)
-{
-	if (server.listen_fd >= 0)
-	{
-		struct sockaddr_in addr;
-		int fd;
-
-		server.stopping = 1;
-		memset(&addr, '\0', sizeof(addr));
-		addr.sin_family = AF_INET;
-		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-		addr.sin_port = htons((unsigned short)server.port);
-		if ((fd = (int)socket(AF_INET, SOCK_STREAM, 0)) >= 0)
-		{
-			connect(fd, (struct sockaddr*)&addr, sizeof(addr));
-			pthread_join(server.thread, NULL);
-			close(fd);
-		}
-		close(server.listen_fd);
-		server.listen_fd = -1;
-	}
-}
+struct mqtt_server* server;
 
 /* a port on which nothing listens, so that connecting to it fails straight away */
 int closed_port(void)
 {
+	struct mqtt_server* s = mqtt_server_start(NULL, NULL);
 	int port = 0;
-	int fd = listen_socket(&port);
 
-	if (fd >= 0)
-		close(fd);
+	if (s)
+	{
+		port = mqtt_server_port(s);
+		mqtt_server_stop(s);
+	}
 	return port;
 }
 
 #endif
 
 #if defined(TEST_ASYNC)
+/* set in callbacks, so read and written with test_shared_get and set */
 struct
 {
-	volatile int done;
-	volatile int rc;
+	int done;
+	int rc;
 } conn;
 
 void onConnect(void* context, MQTTAsync_successData* response)
 {
-	conn.rc = MQTTASYNC_SUCCESS;
-	conn.done = 1;
+	test_shared_set(&conn.rc, MQTTASYNC_SUCCESS);
+	test_shared_set(&conn.done, 1);
 }
 
 void onConnectFailure(void* context, MQTTAsync_failureData* response)
 {
-	conn.rc = response ? response->code : MQTTASYNC_FAILURE;
-	if (conn.rc == MQTTASYNC_SUCCESS)
-		conn.rc = MQTTASYNC_FAILURE;
-	conn.done = 1;
+	int rc = response ? response->code : MQTTASYNC_FAILURE;
+
+	test_shared_set(&conn.rc, (rc == MQTTASYNC_SUCCESS) ? MQTTASYNC_FAILURE : rc);
+	test_shared_set(&conn.done, 1);
 }
 
 /**
@@ -347,8 +252,8 @@ int do_connect(MQTTAsync c, char** serverURIs, int count)
 	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer;
 	int rc, i;
 
-	conn.done = 0;
-	conn.rc = MQTTASYNC_FAILURE;
+	test_shared_set(&conn.done, 0);
+	test_shared_set(&conn.rc, MQTTASYNC_FAILURE);
 	opts.keepAliveInterval = 20;
 	opts.cleansession = 1;
 	opts.connectTimeout = 2;
@@ -358,9 +263,9 @@ int do_connect(MQTTAsync c, char** serverURIs, int count)
 	opts.onFailure = onConnectFailure;
 	if ((rc = MQTTAsync_connect(c, &opts)) != MQTTASYNC_SUCCESS)
 		return rc;
-	for (i = 0; !conn.done && i < 100; ++i)
+	for (i = 0; !test_shared_get(&conn.done) && i < 100; ++i)
 		MySleep(100);
-	return conn.rc;
+	return test_shared_get(&conn.rc);
 }
 
 void do_disconnect(MQTTAsync c)
@@ -412,27 +317,25 @@ struct uri
 int run_test(char* testname, const struct uri* uris, int count, int expected_rc, int reconnect)
 {
 	Client c = NULL;
-	char createURI[64];
 	char buffers[4][64];
 	char* serverURIs[4];
 	int rc, i, closed = closed_port();
 
 	MyLog(LOGA_INFO, "Starting %s", testname);
 	tests = failures = 0;
-	if (start_server() != 0)
+	if ((server = mqtt_server_start(NULL, NULL)) == NULL)
 	{
 		assert("test server started", 0, "errno %d\n", errno);
 		goto exit;
 	}
 	for (i = 0; i < count; ++i)
 	{
-		snprintf(buffers[i], sizeof(buffers[i]), uris[i].format, uris[i].to_server ? server.port : closed);
+		snprintf(buffers[i], sizeof(buffers[i]), uris[i].format, uris[i].to_server ? mqtt_server_port(server) : closed);
 		serverURIs[i] = buffers[i];
 		MyLog(LOGA_DEBUG, "server URI %s", serverURIs[i]);
 	}
 
-	snprintf(createURI, sizeof(createURI), "tcp://127.0.0.1:%d", server.port);
-	rc = Client_create(&c, createURI, "server uris", MQTTCLIENT_PERSISTENCE_NONE, NULL);
+	rc = Client_create(&c, mqtt_server_uri(server), "server uris", MQTTCLIENT_PERSISTENCE_NONE, NULL);
 	assert("good rc from create", rc == CLIENT_SUCCESS, "rc was %d\n", rc);
 	if (rc != CLIENT_SUCCESS)
 		goto exit;
@@ -448,14 +351,15 @@ int run_test(char* testname, const struct uri* uris, int count, int expected_rc,
 		if (rc == CLIENT_SUCCESS)
 			do_disconnect(c);
 	}
-	assert("connected with MQTT", server.mqtt_connects == (expected_rc == CLIENT_SUCCESS) + reconnect,
-			"MQTT connects %d\n", server.mqtt_connects);
-	assert("no WebSocket upgrade request", server.websocket_requests == 0,
-			"WebSocket upgrade requests %d\n", server.websocket_requests);
+	assert("connected with MQTT", mqtt_server_connects(server) == (expected_rc == CLIENT_SUCCESS) + reconnect,
+			"MQTT connects %d\n", mqtt_server_connects(server));
+	assert("no WebSocket upgrade request", mqtt_server_other_connections(server) == 0,
+			"WebSocket upgrade requests %d\n", mqtt_server_other_connections(server));
 
 	Client_destroy(&c);
 exit:
-	stop_server();
+	mqtt_server_stop(server);
+	server = NULL;
 	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",
 			(failures == 0) ? "passed" : "failed", testname, tests, failures);
 	return failures;
