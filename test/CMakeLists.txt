@@ -4007,3 +4007,54 @@ if(PAHO_BUILD_SHARED)
 		PROPERTIES TIMEOUT 60
 	)
 endif()
+
+# Issue 1763: MQTTAsync_destroy must wait for the worker threads' OpenSSL cleanup.
+# The test replaces the OpenSSL cleanup function, which works for the static library,
+# and on Linux for the shared library too, but not for the shared library on macOS,
+# nor on Windows.
+if((PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL) AND NOT WIN32)
+	if(PAHO_BUILD_STATIC)
+		add_executable(test_issue1763-static test_issue1763.c)
+		target_link_libraries(test_issue1763-static paho-mqtt3as-static ${LIBS_SYSTEM})
+		add_test(
+			NAME test_issue1763-1-closed-port-static
+			COMMAND "test_issue1763-static" "--test_no" "1"
+		)
+		add_test(
+			NAME test_issue1763-2-broker-static
+			COMMAND "test_issue1763-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+		)
+		add_test(
+			NAME test_issue1763-3-new-threads-while-stopping-static
+			COMMAND "test_issue1763-static" "--test_no" "3"
+		)
+		set_tests_properties(
+			test_issue1763-1-closed-port-static
+			test_issue1763-2-broker-static
+			test_issue1763-3-new-threads-while-stopping-static
+			PROPERTIES TIMEOUT 60
+		)
+	endif()
+	if(PAHO_BUILD_SHARED AND NOT APPLE)
+		add_executable(test_issue1763 test_issue1763.c)
+		target_link_libraries(test_issue1763 paho-mqtt3as ${LIBS_SYSTEM})
+		add_test(
+			NAME test_issue1763-1-closed-port
+			COMMAND "test_issue1763" "--test_no" "1"
+		)
+		add_test(
+			NAME test_issue1763-2-broker
+			COMMAND "test_issue1763" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+		)
+		add_test(
+			NAME test_issue1763-3-new-threads-while-stopping
+			COMMAND "test_issue1763" "--test_no" "3"
+		)
+		set_tests_properties(
+			test_issue1763-1-closed-port
+			test_issue1763-2-broker
+			test_issue1763-3-new-threads-while-stopping
+			PROPERTIES TIMEOUT 60
+		)
+	endif()
+endif()

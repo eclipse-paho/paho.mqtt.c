@@ -28,6 +28,7 @@
  *    Ian Craggs - restore an empty publish payload as NULL - issue #1766
  *    Ian Craggs - record the holder of mqttasync_mutex, and refuse commands while destroying - issues #1750, #1751
  *    Ian Craggs - call the failure callback of a publish dropped from a full buffer without holding mqttcommand_mutex
+ *    Ian Craggs - set a worker thread's state to STOPPED only after its OpenSSL cleanup - issue #1763
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -2071,6 +2072,30 @@ static int MQTTAsync_stopRequested(void)
 }
 
 
+/**
+ * Finish a worker thread: release its OpenSSL thread state, then set its state to
+ * STOPPED. MQTTAsync_stop waits for STOPPED, so MQTTAsync_destroy can't return, and
+ * the application exit and run OpenSSL's atexit cleanup, while the thread is still
+ * in OpenSSL - issue #1763. The state stays STOPPING until then. If it has changed,
+ * MQTTAsync_connect has started a new thread in the meantime, whose state it is.
+ * @param state the state of the calling thread, sendThread_state or receiveThread_state
+ */
+static void MQTTAsync_threadEnd(enum MQTTAsync_threadStates* state)
+{
+#if defined(OPENSSL)
+#if ((OPENSSL_VERSION_NUMBER < 0x1010000fL) || defined(LIBRESSL_VERSION_NUMBER)) || defined(OPENSSL_IS_BORINGSSL)
+	ERR_remove_state(0);
+#else
+	OPENSSL_thread_stop();
+#endif
+#endif
+	MQTTAsync_lock_mutex(mqttasync_mutex);
+	if (*state == STOPPING)
+		*state = STOPPED;
+	MQTTAsync_unlock_mutex(mqttasync_mutex);
+}
+
+
 thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 {
 	int timeout = 10; /* first time in we have a small timeout.  Gets things started more quickly */
@@ -2102,16 +2127,10 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 		MQTTAsync_checkTimeouts();
 	}
 	MQTTAsync_lock_mutex(mqttasync_mutex);
-	sendThread_state = STOPPED;
+	sendThread_state = STOPPING;
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 
-#if defined(OPENSSL)
-#if ((OPENSSL_VERSION_NUMBER < 0x1010000fL) || defined(LIBRESSL_VERSION_NUMBER)) || defined(OPENSSL_IS_BORINGSSL)
-	ERR_remove_state(0);
-#else
-	OPENSSL_thread_stop();
-#endif
-#endif
+	MQTTAsync_threadEnd(&sendThread_state);
 
 	FUNC_EXIT;
 #if defined(_WIN32)
@@ -2667,19 +2686,13 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 			}
 		}
 	}
-	receiveThread_state = STOPPED;
+	receiveThread_state = STOPPING;
 	signal_send = (sendThread_state != STOPPED);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 	if (signal_send)
 		Thread_signal_evt(send_evt);
 
-#if defined(OPENSSL)
-#if ((OPENSSL_VERSION_NUMBER < 0x1010000fL) || defined(LIBRESSL_VERSION_NUMBER)) || defined(OPENSSL_IS_BORINGSSL)
-	ERR_remove_state(0);
-#else
-	OPENSSL_thread_stop();
-#endif
-#endif
+	MQTTAsync_threadEnd(&receiveThread_state);
 
 	FUNC_EXIT;
 #if defined(_WIN32)
