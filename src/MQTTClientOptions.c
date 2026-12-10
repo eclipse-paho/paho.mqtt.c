@@ -26,8 +26,10 @@
 #include <string.h>
 
 #include "MQTTClientOptions.h"
+#include "MQTTPacket.h"
 #include "MQTTProtocolClient.h"
 #include "StackTrace.h"
+#include "utf-8.h"
 
 #include "Heap.h" /* must always be the last header as malloc, free are redefined */
 
@@ -350,6 +352,229 @@ int MQTTClientOptions_setProxies(Clients* client, const char* httpProxy, const c
 	client->httpProxy = (char*)http;
 	client->httpsProxy = (char*)https;
 exit:
+	FUNC_EXIT_RC(rc);
+	return rc;
+}
+
+
+/**
+ * Check the will, SSL, user name and password connect options, and the lengths of the
+ * fields that go into the CONNECT packet.
+ * @param options the connect options
+ * @return MQTTCLIENT_SUCCESS, MQTTCLIENT_BAD_STRUCTURE if a structure isn't valid or a field
+ * is longer than its length field can describe, MQTTCLIENT_BAD_QOS, MQTTCLIENT_NULL_PARAMETER or
+ * MQTTCLIENT_0_LEN_WILL_TOPIC for a will without a valid QoS or topic, or MQTTCLIENT_BAD_UTF8_STRING
+ * if the user name or password isn't valid UTF-8. MQTTAsync has the same values.
+ * Without OpenSSL, the SSL options aren't checked.
+ */
+int MQTTClientOptions_checkConnect(const MQTTClientOptions_connect* options)
+{
+	const MQTTClient_willOptions* will = options->will;
+	int rc = MQTTCLIENT_SUCCESS;
+
+	FUNC_ENTRY;
+	if (will)
+	{
+		if (strncmp(will->struct_id, "MQTW", 4) != 0 || (will->struct_version != 0 && will->struct_version != 1))
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+		else if (will->qos < 0 || will->qos > 2)
+			rc = MQTTCLIENT_BAD_QOS;
+		else if (will->topicName == NULL)
+			rc = MQTTCLIENT_NULL_PARAMETER;
+		else if (strlen(will->topicName) == 0)
+			rc = MQTTCLIENT_0_LEN_WILL_TOPIC;
+		if (rc != MQTTCLIENT_SUCCESS)
+			goto exit;
+	}
+#if defined(OPENSSL)
+	if (options->ssl && (strncmp(options->ssl->struct_id, "MQTS", 4) != 0 ||
+			options->ssl->struct_version < 0 || options->ssl->struct_version > 5))
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
+	}
+#endif
+	if ((options->username && !UTF8_validateString(options->username)) ||
+		(options->password && !UTF8_validateString(options->password)))
+	{
+		rc = MQTTCLIENT_BAD_UTF8_STRING;
+		goto exit;
+	}
+
+	/* the fields with a 2-byte length */
+	if (options->username && strlen(options->username) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (options->password && strlen(options->password) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (!options->password && options->binarypwd &&
+			(options->binarypwdlen < 0 || options->binarypwdlen > MQTT_MAX_FIELD_LENGTH))
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (will)
+	{
+		if (strlen(will->topicName) > MQTT_MAX_FIELD_LENGTH)
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+		else if (will->struct_version == 1 && will->payload.data)
+		{
+			if (will->payload.len < 0 || will->payload.len > MQTT_MAX_FIELD_LENGTH)
+				rc = MQTTCLIENT_BAD_STRUCTURE;
+		}
+		else if (will->message && strlen(will->message) > MQTT_MAX_FIELD_LENGTH)
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+	}
+	if (rc == MQTTCLIENT_SUCCESS && (!MQTTProperties_lengthsValid(options->connectProperties) ||
+			!MQTTProperties_lengthsValid(options->willProperties)))
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+exit:
+	FUNC_EXIT_RC(rc);
+	return rc;
+}
+
+
+/**
+ * Free a will message and all the data it owns.
+ * @param will the will message to free, may be NULL
+ */
+static void MQTTClientOptions_freeWill(willMessages* will)
+{
+	if (will == NULL)
+		return;
+	if (will->topic)
+		free(will->topic);
+	if (will->payload)
+		free(will->payload);
+	free(will);
+}
+
+
+/**
+ * Copy will options, already checked by MQTTClientOptions_checkConnect.
+ * @param src the will options, may be NULL
+ * @param dest set to the newly allocated will message, or to NULL if there is none or on failure
+ * @return MQTTCLIENT_SUCCESS or PAHO_MEMORY_ERROR
+ */
+static int MQTTClientOptions_copyWill(const MQTTClient_willOptions* src, willMessages** dest)
+{
+	willMessages* will = NULL;
+	const void* payload = NULL;
+	int rc = MQTTCLIENT_SUCCESS;
+
+	FUNC_ENTRY;
+	*dest = NULL;
+	if (src == NULL)
+		goto exit;
+	if ((will = malloc(sizeof(willMessages))) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+	memset(will, '\0', sizeof(willMessages));
+	will->qos = src->qos;
+	will->retained = src->retained;
+	if ((will->topic = MQTTStrdup(src->topicName)) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+	if (src->struct_version == 1 && src->payload.data)
+	{
+		will->payloadlen = src->payload.len;
+		payload = src->payload.data;
+	}
+	else if (src->message)
+	{
+		will->payloadlen = (int)strlen(src->message);
+		payload = src->message;
+	}
+	if (payload)
+	{
+		if ((will->payload = malloc(will->payloadlen)) == NULL)
+		{
+			rc = PAHO_MEMORY_ERROR;
+			goto exit;
+		}
+		memcpy(will->payload, payload, will->payloadlen);
+	}
+exit:
+	if (rc == MQTTCLIENT_SUCCESS)
+		*dest = will;
+	else
+		MQTTClientOptions_freeWill(will);
+	FUNC_EXIT_RC(rc);
+	return rc;
+}
+
+
+/**
+ * Replace the will, SSL, user name and password options of a client with copies of the given
+ * ones, already checked by MQTTClientOptions_checkConnect.
+ * @param client the client
+ * @param options the connect options. Without OpenSSL, the SSL options are ignored.
+ * @return MQTTCLIENT_SUCCESS, MQTTCLIENT_BAD_STRUCTURE if the ALPN list of the SSL options isn't
+ * valid, or PAHO_MEMORY_ERROR. On failure the client's options are unchanged.
+ */
+int MQTTClientOptions_setConnect(Clients* client, const MQTTClientOptions_connect* options)
+{
+	willMessages* will = NULL;
+	const char* username = NULL;
+	void* password = NULL;
+	int passwordlen = 0;
+#if defined(OPENSSL)
+	MQTTClient_SSLOptions* sslopts = NULL;
+#endif
+	int rc = MQTTCLIENT_SUCCESS;
+
+	FUNC_ENTRY;
+	if ((rc = MQTTClientOptions_copyWill(options->will, &will)) != MQTTCLIENT_SUCCESS)
+		goto exit;
+#if defined(OPENSSL)
+	if (options->ssl && (rc = MQTTClientOptions_copySSL(options->ssl, &sslopts)) != MQTTCLIENT_SUCCESS)
+		goto exit;
+#endif
+	if ((rc = MQTTClientOptions_strdup(options->username, &username)) != MQTTCLIENT_SUCCESS)
+		goto exit;
+	if (options->password)
+	{
+		if ((password = MQTTStrdup(options->password)) == NULL)
+			rc = PAHO_MEMORY_ERROR;
+		else
+			passwordlen = (int)strlen(options->password);
+	}
+	else if (options->binarypwd)
+	{
+		if ((password = malloc(options->binarypwdlen)) == NULL)
+			rc = PAHO_MEMORY_ERROR;
+		else
+		{
+			memcpy(password, options->binarypwd, options->binarypwdlen);
+			passwordlen = options->binarypwdlen;
+		}
+	}
+exit:
+	if (rc == MQTTCLIENT_SUCCESS)
+	{
+		MQTTClientOptions_freeWill(client->will);
+		client->will = will;
+#if defined(OPENSSL)
+		MQTTClientOptions_freeSSL(client->sslopts);
+		client->sslopts = sslopts;
+#endif
+		if (client->username)
+			free((void*)client->username);
+		client->username = username;
+		if (client->password)
+			free((void*)client->password);
+		client->password = password;
+		client->passwordlen = passwordlen;
+	}
+	else
+	{
+		MQTTClientOptions_freeWill(will);
+#if defined(OPENSSL)
+		MQTTClientOptions_freeSSL(sslopts);
+#endif
+		if (username)
+			free((void*)username);
+	}
 	FUNC_EXIT_RC(rc);
 	return rc;
 }

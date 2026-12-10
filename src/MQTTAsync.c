@@ -630,40 +630,32 @@ static int MQTTAsync_connectInProgress(MQTTAsyncs* m)
 }
 
 /**
- * Is any connect field longer than the 65535 bytes that its 2-byte length field can describe?
- * @param options the connect options, already checked for their structure versions
+ * Take the connect options that are checked and copied by MQTTClientOptions from the fields
+ * which exist in the version of the connect options structure.
+ * @param options the connect options
  * @param MQTTVersion the MQTT version to connect with
- * @return 1 if one is, otherwise 0
+ * @param data set to the connect options
  */
-static int MQTTAsync_connectFieldsTooLong(const MQTTAsync_connectOptions* options, int MQTTVersion)
+static void MQTTAsync_getConnectOptions(const MQTTAsync_connectOptions* options, int MQTTVersion,
+		MQTTClientOptions_connect* data)
 {
-	int rc = 0;
-
-	if (options->username && strlen(options->username) > MQTT_MAX_FIELD_LENGTH)
-		rc = 1;
-	else if (options->password && strlen(options->password) > MQTT_MAX_FIELD_LENGTH)
-		rc = 1;
-	else if (!options->password && options->struct_version >= 5 && options->binarypwd.data &&
-			(options->binarypwd.len < 0 || options->binarypwd.len > MQTT_MAX_FIELD_LENGTH))
-		rc = 1;
-	else if (options->will)
+	memset(data, '\0', sizeof(MQTTClientOptions_connect));
+	/* MQTTAsync_willOptions and MQTTAsync_SSLOptions have the same layout as the MQTTClient ones */
+	data->will = (const MQTTClient_willOptions*)options->will;
+	data->ssl = (options->struct_version >= 1) ? (const MQTTClient_SSLOptions*)options->ssl : NULL;
+	data->username = options->username;
+	data->password = options->password;
+	if (options->struct_version >= 5)
 	{
-		if (strlen(options->will->topicName) > MQTT_MAX_FIELD_LENGTH)
-			rc = 1;
-		else if (options->will->struct_version == 1 && options->will->payload.data)
-		{
-			if (options->will->payload.len < 0 || options->will->payload.len > MQTT_MAX_FIELD_LENGTH)
-				rc = 1;
-		}
-		else if (options->will->message && strlen(options->will->message) > MQTT_MAX_FIELD_LENGTH)
-			rc = 1;
+		data->binarypwdlen = options->binarypwd.len;
+		data->binarypwd = options->binarypwd.data;
 	}
 	/* the properties only exist in version 6 and later structures */
-	if (rc == 0 && MQTTVersion >= MQTTVERSION_5 && options->struct_version >= 6 &&
-			(!MQTTProperties_lengthsValid(options->connectProperties) ||
-			 !MQTTProperties_lengthsValid(options->willProperties)))
-		rc = 1;
-	return rc;
+	if (MQTTVersion >= MQTTVERSION_5 && options->struct_version >= 6)
+	{
+		data->connectProperties = options->connectProperties;
+		data->willProperties = options->willProperties;
+	}
 }
 
 
@@ -672,6 +664,7 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	MQTTAsyncs* m = handle;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsync_queuedCommand* conn;
+	MQTTClientOptions_connect data;
 	int locked = 0;
 	int MQTTVersion = MQTTVERSION_DEFAULT;
 
@@ -700,52 +693,21 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 			options->serverURIcount, options->ssl != NULL)) != MQTTASYNC_SUCCESS)
 		goto exit;
 
-	if (options->will) /* check validity of will options structure */
-	{
-		if (strncmp(options->will->struct_id, "MQTW", 4) != 0 || (options->will->struct_version != 0 && options->will->struct_version != 1))
-		{
-			rc = MQTTASYNC_BAD_STRUCTURE;
-			goto exit;
-		}
-		if (options->will->qos < 0 || options->will->qos > 2)
-		{
-			rc = MQTTASYNC_BAD_QOS;
-			goto exit;
-		}
-		if (options->will->topicName == NULL)
-		{
-			rc = MQTTASYNC_NULL_PARAMETER;
-			goto exit;
-		} else if (strlen(options->will->topicName) == 0)
-		{
-			rc = MQTTASYNC_0_LEN_WILL_TOPIC;
-			goto exit;
-		}
-	}
-	if (options->struct_version != 0 && options->ssl) /* check validity of SSL options structure */
-	{
-		if (strncmp(options->ssl->struct_id, "MQTS", 4) != 0 || options->ssl->struct_version < 0 || options->ssl->struct_version > 5)
-		{
-			rc = MQTTASYNC_BAD_STRUCTURE;
-			goto exit;
-		}
-	}
 	/* MQTTVersion only exists in version 3 and later structures */
 	MQTTVersion = (options->struct_version >= 3) ? options->MQTTVersion : MQTTVERSION_DEFAULT;
+	MQTTAsync_getConnectOptions(options, MQTTVersion, &data);
+	if ((rc = MQTTClientOptions_checkConnect(&data)) != MQTTASYNC_SUCCESS)
+		goto exit;
+#if !defined(OPENSSL)
+	if (data.ssl)
+	{
+		rc = MQTTASYNC_SSL_NOT_SUPPORTED;
+		goto exit;
+	}
+#endif
 	if (MQTTVersion >= MQTTVERSION_5 && m->c->MQTTVersion < MQTTVERSION_5)
 	{
 		rc = MQTTASYNC_WRONG_MQTT_VERSION;
-		goto exit;
-	}
-	if ((options->username && !UTF8_validateString(options->username)) ||
-		(options->password && !UTF8_validateString(options->password)))
-	{
-		rc = MQTTASYNC_BAD_UTF8_STRING;
-		goto exit;
-	}
-	if (MQTTAsync_connectFieldsTooLong(options, MQTTVersion))
-	{
-		rc = MQTTASYNC_BAD_STRUCTURE;
 		goto exit;
 	}
 	if (MQTTVersion >= MQTTVERSION_5 && options->struct_version < 6)
@@ -835,103 +797,8 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 			(options->struct_version >= 8) ? options->httpsProxy : NULL)) != MQTTASYNC_SUCCESS)
 		goto exit;
 
-	if (m->c->will)
-	{
-		free(m->c->will->payload);
-		free(m->c->will->topic);
-		free(m->c->will);
-		m->c->will = NULL;
-	}
-
-	if (options->will && (options->will->struct_version == 0 || options->will->struct_version == 1))
-	{
-		const void* source = NULL;
-
-		if ((m->c->will = malloc(sizeof(willMessages))) == NULL)
-		{
-			rc = PAHO_MEMORY_ERROR;
-			goto exit;
-		}
-		if (options->will->message || (options->will->struct_version == 1 && options->will->payload.data))
-		{
-			if (options->will->struct_version == 1 && options->will->payload.data)
-			{
-				m->c->will->payloadlen = options->will->payload.len;
-				source = options->will->payload.data;
-			}
-			else
-			{
-				m->c->will->payloadlen = (int)strlen(options->will->message);
-				source = (void*)options->will->message;
-			}
-			if ((m->c->will->payload = malloc(m->c->will->payloadlen)) == NULL)
-			{
-				rc = PAHO_MEMORY_ERROR;
-				goto exit;
-			}
-			memcpy(m->c->will->payload, source, m->c->will->payloadlen);
-		}
-		else
-		{
-			m->c->will->payload = NULL;
-			m->c->will->payloadlen = 0;
-		}
-		m->c->will->qos = options->will->qos;
-		m->c->will->retained = options->will->retained;
-		m->c->will->topic = MQTTStrdup(options->will->topicName);
-	}
-
-#if defined(OPENSSL)
-	if (options->struct_version != 0 && options->ssl)
-	{
-		MQTTClient_SSLOptions* sslopts = NULL;
-
-		/* MQTTAsync_SSLOptions has the same layout as MQTTClient_SSLOptions */
-		if ((rc = MQTTClientOptions_copySSL((const MQTTClient_SSLOptions*)options->ssl, &sslopts)) != MQTTASYNC_SUCCESS)
-			goto exit;
-		MQTTClientOptions_freeSSL(m->c->sslopts);
-		m->c->sslopts = sslopts;
-	}
-	else
-	{
-		MQTTClientOptions_freeSSL(m->c->sslopts);
-		m->c->sslopts = NULL;
-	}
-#else
-	if (options->struct_version != 0 && options->ssl)
-	{
-		rc = MQTTASYNC_SSL_NOT_SUPPORTED;
+	if ((rc = MQTTClientOptions_setConnect(m->c, &data)) != MQTTASYNC_SUCCESS)
 		goto exit;
-	}
-#endif
-
-	if (m->c->username)
-	{
-		free((void*)m->c->username);
-		m->c->username = NULL;
-	}
-	if (options->username)
-		m->c->username = MQTTStrdup(options->username);
-	if (m->c->password)
-	{
-		free((void*)m->c->password);
-		m->c->password = NULL;
-	}
-	if (options->password)
-	{
-		m->c->password = MQTTStrdup(options->password);
-		m->c->passwordlen = (int)strlen(options->password);
-	}
-	else if (options->struct_version >= 5 && options->binarypwd.data)
-	{
-		m->c->passwordlen = options->binarypwd.len;
-		if ((m->c->password = malloc(m->c->passwordlen)) == NULL)
-		{
-			rc = PAHO_MEMORY_ERROR;
-			goto exit;
-		}
-		memcpy((void*)m->c->password, options->binarypwd.data, m->c->passwordlen);
-	}
 
 	m->c->retryInterval = options->retryInterval;
 	m->shouldBeConnected = 1;
