@@ -3323,6 +3323,14 @@ static MQTTPacket* MQTTAsync_cycle(SOCKET* sock, unsigned long timeout, int* rc)
 				Log(TRACE_MINIMUM, -1, "CONNECT sent but MQTTPacket_Factory has returned SOCKET_ERROR");
 				nextOrClose(m, MQTTASYNC_FAILURE, "TCP connect completion failure", 0);
 			}
+			if (pack == NULL && m->c->net.socket != *sock)
+			{
+				/* The socket was closed while it was handled, as when a connect failed, and the failure
+				 * has been handled. Once the mutex is unlocked, a new connect may get the same socket
+				 * number, so the socket isn't returned, for the receive thread not to close that one. */
+				Log(TRACE_MINIMUM, -1, "Socket %d was closed while it was handled", *sock);
+				*sock = 0;
+			}
 		}
 		if (pack)
 		{
