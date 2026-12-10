@@ -10,10 +10,18 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - updates for the async client
  *    Ian Craggs - fix for bug #427028
+ *    Ian Craggs - initialize and terminate the trace buffer under log_mutex - issue #1764
  *******************************************************************************/
 
 /**
@@ -139,6 +147,8 @@ int Log_initialize(Log_nameValue* info)
 	struct stat buf;
 #endif
 
+	/* a thread of a previous client may still be tracing, so set up the trace buffer under the mutex */
+	Paho_thread_lock_mutex(log_mutex);
 	if ((trace_queue = malloc(sizeof(traceEntry) * trace_settings.max_trace_entries)) == NULL)
 		goto exit;
 	trace_queue_size = trace_settings.max_trace_entries;
@@ -154,6 +164,7 @@ int Log_initialize(Log_nameValue* info)
 			if ((trace_destination_name = malloc(strlen(envval) + 1)) == NULL)
 			{
 				free(trace_queue);
+				trace_queue = NULL;
 				goto exit;
 			}
 			strcpy(trace_destination_name, envval);
@@ -161,7 +172,9 @@ int Log_initialize(Log_nameValue* info)
 			if ((trace_destination_backup_name = malloc(namelen)) == NULL)
 			{
 				free(trace_queue);
+				trace_queue = NULL;
 				free(trace_destination_name);
+				trace_destination_name = NULL;
 				goto exit;
 			}
 			if (snprintf(trace_destination_backup_name, namelen, "%s.0", trace_destination_name) >= namelen)
@@ -217,6 +230,7 @@ int Log_initialize(Log_nameValue* info)
 #endif
 	Log_output(TRACE_MINIMUM, "=========================================================");
 exit:
+	Paho_thread_unlock_mutex(log_mutex);
 	return rc;
 }
 
@@ -237,6 +251,8 @@ void Log_setTraceLevel(enum LOG_LEVELS level)
 
 void Log_terminate(void)
 {
+	/* background threads can still be tracing, so free the trace buffer under the mutex */
+	Paho_thread_lock_mutex(log_mutex);
 	free(trace_queue);
 	trace_queue = NULL;
 	trace_queue_size = 0;
@@ -257,6 +273,7 @@ void Log_terminate(void)
 	start_index = -1;
 	next_index = 0;
 	trace_output_level = INVALID_LEVEL;
+	Paho_thread_unlock_mutex(log_mutex);
 }
 
 
@@ -383,10 +400,8 @@ static void Log_trace(enum LOG_LEVELS log_level, const char *buf)
 {
 	traceEntry *cur_entry = NULL;
 
-	if (trace_queue == NULL)
+	if (trace_queue == NULL || (cur_entry = Log_pretrace()) == NULL)
 		return;
-
-	cur_entry = Log_pretrace();
 
 	memcpy(&(cur_entry->ts), &now_ts, sizeof(now_ts));
 	cur_entry->has_rc = 2;
@@ -441,14 +456,16 @@ void Log_stackTrace(enum LOG_LEVELS log_level, int msgno, thread_id_type thread_
 {
 	traceEntry *cur_entry = NULL;
 
-	if (trace_queue == NULL)
-		return;
-
 	if (log_level < trace_settings.trace_level)
 		return;
 
 	Paho_thread_lock_mutex(log_mutex);
-	cur_entry = Log_pretrace();
+	/* test under the mutex, as Log_terminate() can free the buffer from another thread */
+	if (trace_queue == NULL || (cur_entry = Log_pretrace()) == NULL)
+	{
+		Paho_thread_unlock_mutex(log_mutex);
+		return;
+	}
 
 	memcpy(&(cur_entry->ts), &now_ts, sizeof(now_ts));
 	cur_entry->number = msgno;
