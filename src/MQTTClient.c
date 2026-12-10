@@ -1913,6 +1913,15 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 		goto exit;
 	}
 
+	if (m->c->net.socket > 0)
+	{
+		/* A connect while still connected: the new connection replaces the old one, which is closed
+		 * here, as a server closes it when the same client connects again, so that its socket and TLS
+		 * state aren't left behind */
+		Log(TRACE_MIN, -1, "Closing the connection of client %s before connecting again", m->c->clientID);
+		MQTTClient_closeSession(m->c, MQTTREASONCODE_SUCCESS, NULL, 0);
+	}
+
 	if (options->struct_version < 2 || options->serverURIcount == 0)
 	{
 		if ( !m )
