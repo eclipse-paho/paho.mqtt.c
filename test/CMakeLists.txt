@@ -4078,3 +4078,18 @@ foreach(SUFFIX -static "")
 		endforeach()
 	endif()
 endforeach()
+
+# Issue 1663: MQTTClient_destroy of a client still connected with TLS
+if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
+	foreach(SUFFIX -static "")
+		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+			add_executable(test_issue1663${SUFFIX} test_issue1663.c)
+			target_link_libraries(test_issue1663${SUFFIX} paho-mqtt3cs${SUFFIX} ${LIBS_SYSTEM})
+
+			add_test(
+				NAME test_issue1663-1-ssl-destroy-without-disconnect${SUFFIX}
+				COMMAND "test_issue1663${SUFFIX}" "--test_no" "1" "--hostname" ${MQTT_SSL_HOSTNAME} "--server_key" "${CERTDIR}/test-root-ca.crt"
+			)
+		endif()
+	endforeach()
+endif()
