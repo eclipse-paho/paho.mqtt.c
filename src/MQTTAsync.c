@@ -351,35 +351,9 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 	FUNC_ENTRY;
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 
-	if (serverURI == NULL || clientId == NULL)
-	{
-		rc = MQTTASYNC_NULL_PARAMETER;
+	if ((rc = MQTTClientOptions_checkCreate(serverURI, clientId, persistence_type, &transport,
+			&serverURI)) != MQTTASYNC_SUCCESS)
 		goto exit;
-	}
-
-	if (!UTF8_validateString(clientId))
-	{
-		rc = MQTTASYNC_BAD_UTF8_STRING;
-		goto exit;
-	}
-
-	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
-	{
-		rc = MQTTASYNC_BAD_STRUCTURE;
-		goto exit;
-	}
-
-	if (strlen(clientId) == 0 && persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
-	{
-		rc = MQTTASYNC_PERSISTENCE_ERROR;
-		goto exit;
-	}
-
-	if ((serverURI = MQTTClientOptions_parseURIScheme(serverURI, &transport)) == NULL)
-	{
-		rc = MQTTASYNC_BAD_PROTOCOL;
-		goto exit;
-	}
 
 	if (options && options->maxBufferedMessages <= 0)
 	{

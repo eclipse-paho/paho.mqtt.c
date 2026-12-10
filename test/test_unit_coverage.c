@@ -189,6 +189,67 @@ static void test_ssl_options_copy(void)
 }
 
 
+/* Client options: the server URI, client ID and persistence type given to create a client */
+static void test_create_options_check(void)
+{
+	MQTTClientOptions_transport transport;
+	const char* address = NULL;
+	char* clientId = malloc(MQTT_MAX_FIELD_LENGTH + 2);
+	const char bad_utf8[] = { 'c', (char)0xC3, (char)0x28, '\0' };
+
+	TEST_EXPECT("create options are valid",
+			MQTTClientOptions_checkCreate("tcp://localhost:1883", "client", MQTTCLIENT_PERSISTENCE_DEFAULT,
+			&transport, &address) == MQTTCLIENT_SUCCESS && address != NULL &&
+			strcmp(address, "localhost:1883") == 0 && !transport.ssl && !transport.websocket && !transport.unixsock);
+	TEST_EXPECT("a server URI without a scheme is used as it is",
+			MQTTClientOptions_checkCreate("localhost:1883", "client", MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_SUCCESS && strcmp(address, "localhost:1883") == 0);
+	TEST_EXPECT("a WebSocket server URI selects WebSocket",
+			MQTTClientOptions_checkCreate("ws://localhost:1883", "client", MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_SUCCESS && transport.websocket && !transport.ssl &&
+			strcmp(address, "localhost:1883") == 0);
+
+	TEST_EXPECT("create without a server URI is refused",
+			MQTTClientOptions_checkCreate(NULL, "client", MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_NULL_PARAMETER);
+	TEST_EXPECT("create without a client ID is refused",
+			MQTTClientOptions_checkCreate("tcp://localhost:1883", NULL, MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_NULL_PARAMETER);
+	TEST_EXPECT("a client ID which isn't UTF-8 is refused",
+			MQTTClientOptions_checkCreate("tcp://localhost:1883", bad_utf8, MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_BAD_UTF8_STRING);
+	TEST_EXPECT("an empty client ID is refused with the default persistence",
+			MQTTClientOptions_checkCreate("tcp://localhost:1883", "", MQTTCLIENT_PERSISTENCE_DEFAULT,
+			&transport, &address) == MQTTCLIENT_PERSISTENCE_ERROR);
+	TEST_EXPECT("an empty client ID is valid without persistence",
+			MQTTClientOptions_checkCreate("tcp://localhost:1883", "", MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_SUCCESS);
+	TEST_EXPECT("an unknown scheme is refused",
+			MQTTClientOptions_checkCreate("foo://localhost:1883", "client", MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_BAD_PROTOCOL);
+#if !defined(OPENSSL)
+	TEST_EXPECT("an SSL scheme is refused without OpenSSL",
+			MQTTClientOptions_checkCreate("ssl://localhost:8883", "client", MQTTCLIENT_PERSISTENCE_NONE,
+			&transport, &address) == MQTTCLIENT_BAD_PROTOCOL);
+#endif
+
+	if (clientId)
+	{
+		memset(clientId, 'c', MQTT_MAX_FIELD_LENGTH);
+		clientId[MQTT_MAX_FIELD_LENGTH] = '\0';
+		TEST_EXPECT("a client ID of 65535 bytes is valid",
+				MQTTClientOptions_checkCreate("tcp://localhost:1883", clientId, MQTTCLIENT_PERSISTENCE_NONE,
+				&transport, &address) == MQTTCLIENT_SUCCESS);
+		clientId[MQTT_MAX_FIELD_LENGTH] = 'c';
+		clientId[MQTT_MAX_FIELD_LENGTH + 1] = '\0';
+		TEST_EXPECT("a client ID of 65536 bytes is refused",
+				MQTTClientOptions_checkCreate("tcp://localhost:1883", clientId, MQTTCLIENT_PERSISTENCE_NONE,
+				&transport, &address) == MQTTCLIENT_BAD_STRUCTURE);
+		free(clientId);
+	}
+}
+
+
 /* ---------------------------------------------------------------------- */
 /* Base64 */
 /* ---------------------------------------------------------------------- */
@@ -1383,6 +1444,7 @@ int main(int argc, char** argv)
 
 	test_alpn_copy();
 	test_ssl_options_copy();
+	test_create_options_check();
 	test_base64();
 	test_tree();
 	test_proxy();

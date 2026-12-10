@@ -424,35 +424,9 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 	if ((rc = Paho_thread_lock_mutex(mqttclient_mutex)) != 0)
 		goto nounlock_exit;
 
-	if (serverURI == NULL || clientId == NULL)
-	{
-		rc = MQTTCLIENT_NULL_PARAMETER;
+	if ((rc = MQTTClientOptions_checkCreate(serverURI, clientId, persistence_type, &transport,
+			&serverURI)) != MQTTCLIENT_SUCCESS)
 		goto exit;
-	}
-
-	if (!UTF8_validateString(clientId))
-	{
-		rc = MQTTCLIENT_BAD_UTF8_STRING;
-		goto exit;
-	}
-
-	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
-	{
-		rc = MQTTCLIENT_BAD_STRUCTURE;
-		goto exit;
-	}
-
-	if (strlen(clientId) == 0 && persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
-	{
-		rc = MQTTCLIENT_PERSISTENCE_ERROR;
-		goto exit;
-	}
-
-	if ((serverURI = MQTTClientOptions_parseURIScheme(serverURI, &transport)) == NULL)
-	{
-		rc = MQTTCLIENT_BAD_PROTOCOL;
-		goto exit;
-	}
 
 	if (options && (strncmp(options->struct_id, "MQCO", 4) != 0 || options->struct_version != 0))
 	{
