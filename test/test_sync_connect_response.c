@@ -51,6 +51,8 @@
 #include <stdarg.h>
 #include <time.h>
 
+#include "test_thread.h"
+
 #if !defined(_WINDOWS)
 #include <sys/time.h>
 #include <unistd.h>
@@ -185,9 +187,10 @@ void myassert(char* filename, int lineno, char* description, int value,
 }
 
 
+/* counted in the trace callback, which the library's threads may call too */
 struct
 {
-	volatile int heap_errors;
+	int heap_errors;
 } results;
 
 void traceCallback(enum MQTTCLIENT_TRACE_LEVELS level, char* message)
@@ -195,7 +198,7 @@ void traceCallback(enum MQTTCLIENT_TRACE_LEVELS level, char* message)
 	if (strstr(message, "Some memory not freed") || strstr(message, "Failed to remove heap item"))
 	{
 		MyLog(LOGA_INFO, "Heap error: %s", message);
-		results.heap_errors++;
+		test_shared_add(&results.heap_errors, 1);
 	}
 	else if (strstr(message, "Heap element size"))
 		MyLog(LOGA_INFO, "%s", message);
@@ -266,7 +269,8 @@ int run_test(char* testname, int use_connect5)
 	}
 
 	MQTTClient_destroy(&c); /* the last client, so the heap is checked */
-	assert("no memory left unfreed", results.heap_errors == 0, "%d heap errors\n", results.heap_errors);
+	assert("no memory left unfreed", test_shared_get(&results.heap_errors) == 0, "%d heap errors\n",
+			test_shared_get(&results.heap_errors));
 exit:
 	MQTTClient_setTraceCallback(NULL);
 	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",

@@ -60,6 +60,7 @@
 #include <errno.h>
 
 #include "mqtt_server.h"
+#include "test_thread.h"
 
 #if !defined(_WINDOWS)
 #include <sys/time.h>
@@ -209,18 +210,19 @@ enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, int heade
 }
 
 
+/* set in callbacks, so read and written with test_shared_get, set and add */
 struct
 {
-	volatile int connected;
-	volatile int message_arrived;
-	volatile int disconnected;
-	volatile int heap_errors;
+	int connected;
+	int message_arrived;
+	int disconnected;
+	int heap_errors;
 } results;
 
 /* wait for a flag to be set, up to timeout milliseconds */
-void wait_for(volatile int* flag, long timeout)
+void wait_for(int* flag, long timeout)
 {
-	while (*flag == 0 && timeout > 0)
+	while (test_shared_get(flag) == 0 && timeout > 0)
 	{
 		MySleep(100);
 		timeout -= 100;
@@ -232,43 +234,43 @@ void wait_for(volatile int* flag, long timeout)
 void onConnect(void* context, MQTTAsync_successData* response)
 {
 	MyLog(LOGA_DEBUG, "In connect onSuccess callback");
-	results.connected = 1;
+	test_shared_set(&results.connected, 1);
 }
 
 void onConnect5(void* context, MQTTAsync_successData5* response)
 {
 	MyLog(LOGA_DEBUG, "In connect onSuccess5 callback");
-	results.connected = 1;
+	test_shared_set(&results.connected, 1);
 }
 
 void onConnectFailure(void* context, MQTTAsync_failureData* response)
 {
 	MyLog(LOGA_INFO, "In connect onFailure callback, rc %d", response ? response->code : 0);
-	results.connected = -1;
+	test_shared_set(&results.connected, -1);
 }
 
 void onConnectFailure5(void* context, MQTTAsync_failureData5* response)
 {
 	MyLog(LOGA_INFO, "In connect onFailure5 callback, rc %d", response ? response->code : 0);
-	results.connected = -1;
+	test_shared_set(&results.connected, -1);
 }
 
 void onDisconnect(void* context, MQTTAsync_successData* response)
 {
 	MyLog(LOGA_DEBUG, "In disconnect onSuccess callback");
-	results.disconnected = 1;
+	test_shared_set(&results.disconnected, 1);
 }
 
 void onDisconnect5(void* context, MQTTAsync_successData5* response)
 {
 	MyLog(LOGA_DEBUG, "In disconnect onSuccess5 callback");
-	results.disconnected = 1;
+	test_shared_set(&results.disconnected, 1);
 }
 
 int messageArrived(void* context, char* topicName, int topicLen, MQTTAsync_message* message)
 {
 	MyLog(LOGA_DEBUG, "In messageArrived callback");
-	results.message_arrived++;
+	test_shared_add(&results.message_arrived, 1);
 	MQTTAsync_freeMessage(&message);
 	MQTTAsync_free(topicName);
 	return 1;
@@ -279,7 +281,7 @@ void traceCallback(enum MQTTASYNC_TRACE_LEVELS level, char* message)
 	if (strstr(message, "Some memory not freed") || strstr(message, "Failed to remove heap item"))
 	{
 		MyLog(LOGA_INFO, "Heap error: %s", message);
-		results.heap_errors++;
+		test_shared_add(&results.heap_errors, 1);
 	}
 	else if (strstr(message, "Heap element size"))
 		MyLog(LOGA_INFO, "%s", message);
@@ -316,8 +318,8 @@ int connect_client(MQTTAsync c, int MQTTVersion)
 	if (rc != MQTTASYNC_SUCCESS)
 		return 0;
 	wait_for(&results.connected, 10000);
-	assert("connected", results.connected == 1, "connected %d\n", results.connected);
-	return results.connected == 1;
+	assert("connected", test_shared_get(&results.connected) == 1, "connected %d\n", test_shared_get(&results.connected));
+	return test_shared_get(&results.connected) == 1;
 }
 
 /**
@@ -349,7 +351,8 @@ void disconnect_client(MQTTAsync c, int MQTTVersion)
 	}
 	assert("good rc from disconnect", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
 	wait_for(&results.disconnected, 5000);
-	assert("disconnected", results.disconnected == 1, "disconnected %d\n", results.disconnected);
+	assert("disconnected", test_shared_get(&results.disconnected) == 1, "disconnected %d\n",
+			test_shared_get(&results.disconnected));
 }
 
 #define Client MQTTAsync
@@ -369,7 +372,7 @@ int use_callbacks; /* whether the background thread receives packets, rather tha
 int messageArrived(void* context, char* topicName, int topicLen, MQTTClient_message* message)
 {
 	MyLog(LOGA_DEBUG, "In messageArrived callback");
-	results.message_arrived++;
+	test_shared_add(&results.message_arrived, 1);
 	MQTTClient_freeMessage(&message);
 	MQTTClient_free(topicName);
 	return 1;
@@ -380,7 +383,7 @@ void traceCallback(enum MQTTCLIENT_TRACE_LEVELS level, char* message)
 	if (strstr(message, "Some memory not freed") || strstr(message, "Failed to remove heap item"))
 	{
 		MyLog(LOGA_INFO, "Heap error: %s", message);
-		results.heap_errors++;
+		test_shared_add(&results.heap_errors, 1);
 	}
 	else if (strstr(message, "Heap element size"))
 		MyLog(LOGA_INFO, "%s", message);
@@ -419,7 +422,7 @@ void wait_for_message(MQTTClient c)
 {
 	int i;
 
-	for (i = 0; results.message_arrived == 0 && i < 50; ++i)
+	for (i = 0; test_shared_get(&results.message_arrived) == 0 && i < 50; ++i)
 	{
 		if (use_callbacks)
 			MySleep(100);
@@ -494,14 +497,16 @@ int run_test(char* testname, int MQTTVersion, const unsigned char* packets, size
 
 	/* the message follows the unexpected packet, which has then been processed */
 	wait_for_message(c);
-	assert("message arrived", results.message_arrived == 1, "message_arrived %d\n", results.message_arrived);
+	assert("message arrived", test_shared_get(&results.message_arrived) == 1, "message_arrived %d\n",
+			test_shared_get(&results.message_arrived));
 	assert("still connected", Client_isConnected(c), "connected %d\n", Client_isConnected(c));
 
 	disconnect_client(c, MQTTVersion);
 
 destroy:
 	Client_destroy(&c); /* the last client, so the heap is checked */
-	assert("no memory left unfreed", results.heap_errors == 0, "%d heap errors\n", results.heap_errors);
+	assert("no memory left unfreed", test_shared_get(&results.heap_errors) == 0, "%d heap errors\n",
+			test_shared_get(&results.heap_errors));
 exit:
 	mqtt_server_stop(server.server);
 	server.server = NULL;

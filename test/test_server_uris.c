@@ -69,6 +69,7 @@
 #include <errno.h>
 
 #include "mqtt_server.h"
+#include "test_thread.h"
 
 #if !defined(_WINDOWS)
 #include <sys/time.h>
@@ -221,24 +222,25 @@ int closed_port(void)
 #endif
 
 #if defined(TEST_ASYNC)
+/* set in callbacks, so read and written with test_shared_get and set */
 struct
 {
-	volatile int done;
-	volatile int rc;
+	int done;
+	int rc;
 } conn;
 
 void onConnect(void* context, MQTTAsync_successData* response)
 {
-	conn.rc = MQTTASYNC_SUCCESS;
-	conn.done = 1;
+	test_shared_set(&conn.rc, MQTTASYNC_SUCCESS);
+	test_shared_set(&conn.done, 1);
 }
 
 void onConnectFailure(void* context, MQTTAsync_failureData* response)
 {
-	conn.rc = response ? response->code : MQTTASYNC_FAILURE;
-	if (conn.rc == MQTTASYNC_SUCCESS)
-		conn.rc = MQTTASYNC_FAILURE;
-	conn.done = 1;
+	int rc = response ? response->code : MQTTASYNC_FAILURE;
+
+	test_shared_set(&conn.rc, (rc == MQTTASYNC_SUCCESS) ? MQTTASYNC_FAILURE : rc);
+	test_shared_set(&conn.done, 1);
 }
 
 /**
@@ -250,8 +252,8 @@ int do_connect(MQTTAsync c, char** serverURIs, int count)
 	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer;
 	int rc, i;
 
-	conn.done = 0;
-	conn.rc = MQTTASYNC_FAILURE;
+	test_shared_set(&conn.done, 0);
+	test_shared_set(&conn.rc, MQTTASYNC_FAILURE);
 	opts.keepAliveInterval = 20;
 	opts.cleansession = 1;
 	opts.connectTimeout = 2;
@@ -261,9 +263,9 @@ int do_connect(MQTTAsync c, char** serverURIs, int count)
 	opts.onFailure = onConnectFailure;
 	if ((rc = MQTTAsync_connect(c, &opts)) != MQTTASYNC_SUCCESS)
 		return rc;
-	for (i = 0; !conn.done && i < 100; ++i)
+	for (i = 0; !test_shared_get(&conn.done) && i < 100; ++i)
 		MySleep(100);
-	return conn.rc;
+	return test_shared_get(&conn.rc);
 }
 
 void do_disconnect(MQTTAsync c)
