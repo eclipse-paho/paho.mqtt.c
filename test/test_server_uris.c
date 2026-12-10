@@ -19,6 +19,7 @@
  *
  * Contributors:
  *    Roman Ondráček - initial implementation
+ *    Ian Craggs - stop the test server by connecting to it, as closing its socket can hang on macOS
  *******************************************************************************/
 
 /**
@@ -211,6 +212,7 @@ struct
 	pthread_t thread;
 	volatile int mqtt_connects;
 	volatile int websocket_requests;
+	volatile int stopping;
 } server;
 
 void* server_thread(void* arg)
@@ -220,7 +222,14 @@ void* server_thread(void* arg)
 	while ((fd = accept(server.listen_fd, NULL, NULL)) >= 0)
 	{
 		unsigned char buf[512];
-		int n = (int)recv(fd, buf, sizeof(buf), 0);
+		int n;
+
+		if (server.stopping) /* the connection from stop_server */
+		{
+			close(fd);
+			break;
+		}
+		n = (int)recv(fd, buf, sizeof(buf), 0);
 
 		if (n > 0 && buf[0] == 0x10) /* CONNECT */
 		{
@@ -261,19 +270,36 @@ int listen_socket(int* port)
 
 int start_server(void)
 {
-	server.mqtt_connects = server.websocket_requests = 0;
+	server.mqtt_connects = server.websocket_requests = server.stopping = 0;
 	if ((server.listen_fd = listen_socket(&server.port)) < 0 || listen(server.listen_fd, 5) != 0)
 		return -1;
 	return pthread_create(&server.thread, NULL, server_thread, NULL);
 }
 
+/*
+ * Stop the server thread by connecting to it, which ends its accept. Closing or shutting
+ * down the listening socket doesn't end an accept on macOS, and the close can wait for
+ * the accept, so the test hung.
+ */
 void stop_server(void)
 {
 	if (server.listen_fd >= 0)
 	{
-		shutdown(server.listen_fd, SHUT_RDWR);
+		struct sockaddr_in addr;
+		int fd;
+
+		server.stopping = 1;
+		memset(&addr, '\0', sizeof(addr));
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		addr.sin_port = htons((unsigned short)server.port);
+		if ((fd = (int)socket(AF_INET, SOCK_STREAM, 0)) >= 0)
+		{
+			connect(fd, (struct sockaddr*)&addr, sizeof(addr));
+			pthread_join(server.thread, NULL);
+			close(fd);
+		}
 		close(server.listen_fd);
-		pthread_join(server.thread, NULL);
 		server.listen_fd = -1;
 	}
 }
