@@ -57,6 +57,7 @@
 #include <unistd.h>
 
 #include "mqtt_server.h"
+#include "test_thread.h"
 
 void usage(void)
 {
@@ -166,8 +167,8 @@ void myassert(char* filename, int lineno, char* description, int value,
 struct
 {
 	struct mqtt_server* server;
-	volatile int pubrecs;
-	volatile int pubcomps;
+	int pubrecs;  /* read and written with test_shared_get, set and add */
+	int pubcomps;
 } server;
 
 /* build a QoS 2 PUBLISH, with properties for MQTT 5, returning its length */
@@ -219,29 +220,30 @@ enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, int heade
 		return MQTT_SERVER_HANDLED;
 	}
 	case 5: /* PUBREC */
-		if (++server.pubrecs == 2)
+		if (test_shared_add(&server.pubrecs, 1) == 2)
 			mqtt_server_send_ack(conn, 0x62, MSGID, 0); /* PUBREL */
 		return MQTT_SERVER_HANDLED;
 	case 7: /* PUBCOMP */
-		server.pubcomps++;
+		test_shared_add(&server.pubcomps, 1);
 		return MQTT_SERVER_HANDLED;
 	}
 	return MQTT_SERVER_DEFAULT;
 }
 
 
+/* set in callbacks, so read and written with test_shared_get, set and add */
 struct
 {
-	volatile int arrived;        /* messageArrived calls */
-	volatile int good_message;   /* did each message arrive with the right topic, payload and properties? */
-	volatile int heap_leaks;     /* memory not freed at shutdown, reported in the trace by heap tracking */
-	volatile int connection_lost;
+	int arrived;        /* messageArrived calls */
+	int good_message;   /* did each message arrive with the right topic, payload and properties? */
+	int heap_leaks;     /* memory not freed at shutdown, reported in the trace by heap tracking */
+	int connection_lost;
 } results;
 
 void connectionLost(void* context, char* cause)
 {
 	MyLog(LOGA_DEBUG, "In connectionLost callback");
-	results.connection_lost++;
+	test_shared_add(&results.connection_lost, 1);
 }
 
 int message_is_good(char* topicName, int topicLen, int qos, void* payload, int payloadlen,
@@ -262,40 +264,40 @@ void trace_callback(enum MQTTASYNC_TRACE_LEVELS level, char* message)
 {
 	if (strstr(message, "possible memory leak"))
 	{
-		++results.heap_leaks;
+		test_shared_add(&results.heap_leaks, 1);
 		MyLog(LOGA_INFO, "Trace: %s", message);
 	}
 }
 
 int test_mqtt_version = MQTTVERSION_5;
-volatile int connected = 0;
+int connected = 0;
 
 void onConnect(void* context, MQTTAsync_successData* response)
 {
-	connected = 1;
+	test_shared_set(&connected, 1);
 }
 
 void onConnect5(void* context, MQTTAsync_successData5* response)
 {
-	connected = 1;
+	test_shared_set(&connected, 1);
 }
 
 void onConnectFailure(void* context, MQTTAsync_failureData* response)
 {
-	connected = -1;
+	test_shared_set(&connected, -1);
 }
 
 void onConnectFailure5(void* context, MQTTAsync_failureData5* response)
 {
-	connected = -1;
+	test_shared_set(&connected, -1);
 }
 
 int messageArrived(void* context, char* topicName, int topicLen, MQTTAsync_message* message)
 {
 	MyLog(LOGA_DEBUG, "In messageArrived callback, topic %s", topicName);
-	if (results.arrived++ == 0)
-		results.good_message = message_is_good(topicName, topicLen, message->qos, message->payload,
-				message->payloadlen, &message->properties, test_mqtt_version);
+	if (test_shared_add(&results.arrived, 1) == 1)
+		test_shared_set(&results.good_message, message_is_good(topicName, topicLen, message->qos,
+				message->payload, message->payloadlen, &message->properties, test_mqtt_version));
 	MQTTAsync_freeMessage(&message);
 	MQTTAsync_free(topicName);
 	return 1;
@@ -316,7 +318,7 @@ int receive(int mqtt_version)
 	int rc;
 
 	test_mqtt_version = mqtt_version;
-	connected = 0;
+	test_shared_set(&connected, 0);
 	createOpts.MQTTVersion = mqtt_version;
 	rc = MQTTAsync_createWithOptions(&c, mqtt_server_uri(server.server), "duplicate_qos2", MQTTCLIENT_PERSISTENCE_NONE, NULL, &createOpts);
 	assert("good rc from create", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
@@ -338,10 +340,10 @@ int receive(int mqtt_version)
 	}
 	rc = MQTTAsync_connect(c, connopts);
 	assert("good rc from connect", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
-	while (connected == 0 && ++count < 100)
+	while (test_shared_get(&connected) == 0 && ++count < 100)
 		MySleep(100);
-	assert("connected", connected == 1, "connected %d\n", connected);
-	if (connected != 1)
+	assert("connected", test_shared_get(&connected) == 1, "connected %d\n", test_shared_get(&connected));
+	if (test_shared_get(&connected) != 1)
 	{
 		rc = MQTTASYNC_FAILURE;
 		goto exit;
@@ -353,7 +355,7 @@ int receive(int mqtt_version)
 		goto exit;
 
 	count = 0;
-	while (server.pubcomps == 0 && ++count < 50)
+	while (test_shared_get(&server.pubcomps) == 0 && ++count < 50)
 		MySleep(100);
 	MySleep(100); /* let any second delivery happen */
 	if (MQTTAsync_isConnected(c))
@@ -374,7 +376,7 @@ void trace_callback(enum MQTTCLIENT_TRACE_LEVELS level, char* message)
 {
 	if (strstr(message, "possible memory leak"))
 	{
-		++results.heap_leaks;
+		test_shared_add(&results.heap_leaks, 1);
 		MyLog(LOGA_INFO, "Trace: %s", message);
 	}
 }
@@ -384,9 +386,9 @@ int test_mqtt_version = MQTTVERSION_5;
 int messageArrived(void* context, char* topicName, int topicLen, MQTTClient_message* message)
 {
 	MyLog(LOGA_DEBUG, "In messageArrived callback, topic %s", topicName);
-	if (results.arrived++ == 0)
-		results.good_message = message_is_good(topicName, topicLen, message->qos, message->payload,
-				message->payloadlen, &message->properties, test_mqtt_version);
+	if (test_shared_add(&results.arrived, 1) == 1)
+		test_shared_set(&results.good_message, message_is_good(topicName, topicLen, message->qos,
+				message->payload, message->payloadlen, &message->properties, test_mqtt_version));
 	MQTTClient_freeMessage(&message);
 	MQTTClient_free(topicName);
 	return 1;
@@ -445,7 +447,7 @@ int receive(int mqtt_version)
 	if (rc != MQTTCLIENT_SUCCESS)
 		goto exit;
 
-	while (server.pubcomps == 0 && ++count < 50)
+	while (test_shared_get(&server.pubcomps) == 0 && ++count < 50)
 		MySleep(100);
 	MySleep(100); /* let any second delivery happen */
 	if (MQTTClient_isConnected(c))
@@ -477,6 +479,7 @@ int run_test(int test_no)
 {
 	struct test_case* t = &test_cases[test_no];
 	char testname[160];
+	int pubrecs, pubcomps, arrived, connection_lost;
 	int rc;
 
 	snprintf(testname, sizeof(testname), "duplicate_qos2-%d - %s client, %s", test_no, CLIENT, t->description);
@@ -493,14 +496,20 @@ int run_test(int test_no)
 		goto exit;
 
 	rc = receive(t->mqtt_version);
+	pubrecs = test_shared_get(&server.pubrecs);
+	pubcomps = test_shared_get(&server.pubcomps);
+	arrived = test_shared_get(&results.arrived);
+	connection_lost = test_shared_get(&results.connection_lost);
 	MyLog(LOGA_INFO, "PUBRECs %d, PUBCOMPs %d, messageArrived %d, connectionLost %d",
-			server.pubrecs, server.pubcomps, results.arrived, results.connection_lost);
-	assert("both PUBLISHes answered", server.pubrecs == 2, "server received %d PUBRECs\n", server.pubrecs);
-	assert("PUBREL answered", server.pubcomps == 1, "server received %d PUBCOMPs\n", server.pubcomps);
-	assert("message delivered once", results.arrived == 1, "messageArrived called %d times\n", results.arrived);
-	assert("message delivered intact", results.good_message == 1, "good_message was %d\n", results.good_message);
-	assert("connectionLost not called", results.connection_lost == 0, "connectionLost called %d times\n", results.connection_lost);
-	assert("no memory left at shutdown", results.heap_leaks == 0, "%d leaks reported\n", results.heap_leaks);
+			pubrecs, pubcomps, arrived, connection_lost);
+	assert("both PUBLISHes answered", pubrecs == 2, "server received %d PUBRECs\n", pubrecs);
+	assert("PUBREL answered", pubcomps == 1, "server received %d PUBCOMPs\n", pubcomps);
+	assert("message delivered once", arrived == 1, "messageArrived called %d times\n", arrived);
+	assert("message delivered intact", test_shared_get(&results.good_message) == 1, "good_message was %d\n",
+			test_shared_get(&results.good_message));
+	assert("connectionLost not called", connection_lost == 0, "connectionLost called %d times\n", connection_lost);
+	assert("no memory left at shutdown", test_shared_get(&results.heap_leaks) == 0, "%d leaks reported\n",
+			test_shared_get(&results.heap_leaks));
 
 	mqtt_server_stop(server.server);
 	server.server = NULL;

@@ -60,4 +60,22 @@ void test_mutex_unlock(struct test_mutex* mutex);
 /** @param mutex the mutex, or NULL */
 void test_mutex_destroy(struct test_mutex* mutex);
 
+/*
+ * An int shared between threads, such as a flag or a counter which a callback sets and
+ * the test waits for, is read and written with these, so that each thread sees what the
+ * others wrote: volatile isn't enough for that.
+ */
+
+/** @return the value of an int shared between threads */
+int test_shared_get(const int* value);
+
+/** Set an int shared between threads. */
+void test_shared_set(int* value, int v);
+
+/**
+ * Add to an int shared between threads.
+ * @return the new value
+ */
+int test_shared_add(int* value, int n);
+
 #endif

@@ -36,6 +36,10 @@
 #include <pthread.h>
 #endif
 
+#if !defined(_WIN32)
+static pthread_mutex_t shared_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 struct test_thread
 {
 	void (*fn)(void* arg);
@@ -151,4 +155,45 @@ void test_mutex_destroy(struct test_mutex* m)
 	pthread_mutex_destroy(&m->m);
 #endif
 	free(m);
+}
+
+/* On Windows an int is the size of a LONG, so the Interlocked functions are used */
+
+int test_shared_get(const int* value)
+{
+#if defined(_WIN32)
+	return (int)InterlockedCompareExchange((volatile LONG*)value, 0, 0);
+#else
+	int v;
+
+	pthread_mutex_lock(&shared_mutex);
+	v = *value;
+	pthread_mutex_unlock(&shared_mutex);
+	return v;
+#endif
+}
+
+void test_shared_set(int* value, int v)
+{
+#if defined(_WIN32)
+	InterlockedExchange((volatile LONG*)value, (LONG)v);
+#else
+	pthread_mutex_lock(&shared_mutex);
+	*value = v;
+	pthread_mutex_unlock(&shared_mutex);
+#endif
+}
+
+int test_shared_add(int* value, int n)
+{
+#if defined(_WIN32)
+	return (int)InterlockedExchangeAdd((volatile LONG*)value, (LONG)n) + n;
+#else
+	int v;
+
+	pthread_mutex_lock(&shared_mutex);
+	v = (*value += n);
+	pthread_mutex_unlock(&shared_mutex);
+	return v;
+#endif
 }

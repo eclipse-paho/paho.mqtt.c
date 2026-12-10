@@ -3689,7 +3689,7 @@ endforeach()
 
 # MQTTClient_connect, when the options ask for MQTT 5
 if(PAHO_BUILD_STATIC)
-	add_executable(test_sync_connect_response-static test_sync_connect_response.c)
+	add_executable(test_sync_connect_response-static test_sync_connect_response.c test_thread.c)
 	target_link_libraries(test_sync_connect_response-static paho-mqtt3c-static ${LIBS_SYSTEM})
 
 	add_test(
@@ -3703,7 +3703,7 @@ if(PAHO_BUILD_STATIC)
 endif()
 
 if(PAHO_BUILD_SHARED)
-	add_executable(test_sync_connect_response test_sync_connect_response.c)
+	add_executable(test_sync_connect_response test_sync_connect_response.c test_thread.c)
 	target_link_libraries(test_sync_connect_response paho-mqtt3c ${LIBS_SYSTEM})
 
 	add_test(

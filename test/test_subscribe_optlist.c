@@ -55,6 +55,7 @@
 
 #include "MQTTAsync.h"
 #include "mqtt_server.h"
+#include "test_thread.h"
 
 void usage(void)
 {
@@ -167,8 +168,8 @@ void myassert(char* filename, int lineno, char* description, int value,
 struct
 {
 	struct mqtt_server* server;
-	volatile int publishes;    /* PUBLISH packets received */
-	volatile int subscribes;   /* SUBSCRIBE packets received */
+	int publishes;    /* PUBLISH packets received, read and written with test_shared_get and add */
+	int subscribes;   /* SUBSCRIBE packets received */
 } server;
 
 static enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, int header,
@@ -183,10 +184,10 @@ static enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, in
 		mqtt_server_send_packet(conn, 0x20, connack, sizeof(connack));
 		return MQTT_SERVER_HANDLED;
 	case 3: /* PUBLISH */
-		server.publishes++;
+		test_shared_add(&server.publishes, 1);
 		return MQTT_SERVER_HANDLED;
 	case 8: /* SUBSCRIBE */
-		server.subscribes++;
+		test_shared_add(&server.subscribes, 1);
 		return MQTT_SERVER_HANDLED;
 	}
 	return MQTT_SERVER_DEFAULT;
@@ -195,11 +196,11 @@ static enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, in
 
 struct
 {
-	volatile int connect_success;
-	volatile int connect_failure;
-	volatile int subscribe_success;
-	volatile int subscribe_failure;
-	volatile int subscribe_failure_code;
+	int connect_success; /* set in callbacks, so read and written with test_shared_get, set and add */
+	int connect_failure;
+	int subscribe_success;
+	int subscribe_failure;
+	int subscribe_failure_code;
 } results;
 
 int messageArrived(void* context, char* topicName, int topicLen, MQTTAsync_message* message)
@@ -212,39 +213,39 @@ int messageArrived(void* context, char* topicName, int topicLen, MQTTAsync_messa
 void onConnect(void* context, MQTTAsync_successData5* response)
 {
 	MyLog(LOGA_DEBUG, "In connect onSuccess callback");
-	results.connect_success++;
+	test_shared_add(&results.connect_success, 1);
 }
 
 void onConnectFailure(void* context, MQTTAsync_failureData5* response)
 {
 	MyLog(LOGA_DEBUG, "In connect onFailure callback, code %d", response ? response->code : 0);
-	results.connect_failure++;
+	test_shared_add(&results.connect_failure, 1);
 }
 
 void onSubscribe(void* context, MQTTAsync_successData5* response)
 {
 	MyLog(LOGA_DEBUG, "In subscribe onSuccess callback");
-	results.subscribe_success++;
+	test_shared_add(&results.subscribe_success, 1);
 }
 
 void onSubscribeFailure(void* context, MQTTAsync_failureData5* response)
 {
 	MyLog(LOGA_DEBUG, "In subscribe onFailure callback, code %d", response ? response->code : 0);
-	results.subscribe_failure_code = response ? response->code : 0;
-	results.subscribe_failure++;
+	test_shared_set(&results.subscribe_failure_code, response ? response->code : 0);
+	test_shared_add(&results.subscribe_failure, 1);
 }
 
 /* wait up to timeout milliseconds for *value to reach at least target */
-static int wait_for(volatile int* value, int target, long timeout)
+static int wait_for(int* value, int target, long timeout)
 {
 	long waited = 0;
 
-	while (*value < target && waited < timeout)
+	while (test_shared_get(value) < target && waited < timeout)
 	{
 		MySleep(50L);
 		waited += 50L;
 	}
-	return *value >= target;
+	return test_shared_get(value) >= target;
 }
 
 
@@ -286,8 +287,9 @@ int test_queued_subscribe_many(void)
 	if (rc != MQTTASYNC_SUCCESS)
 		goto destroy;
 	wait_for(&results.connect_success, 1, 5000L);
-	assert("connected", results.connect_success == 1, "connect onSuccess called %d times\n", results.connect_success);
-	if (results.connect_success != 1)
+	assert("connected", test_shared_get(&results.connect_success) == 1, "connect onSuccess called %d times\n",
+			test_shared_get(&results.connect_success));
+	if (test_shared_get(&results.connect_success) != 1)
 		goto destroy;
 
 	/* the server never acknowledges this message, so it uses up the one inflight slot */
@@ -297,7 +299,8 @@ int test_queued_subscribe_many(void)
 	rc = MQTTAsync_sendMessage(c, "subscribe_optlist/pub", &msg, &pubopts);
 	assert("good rc from sendMessage", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
 	wait_for(&server.publishes, 1, 5000L);
-	assert("server received the PUBLISH", server.publishes == 1, "publishes %d\n", server.publishes);
+	assert("server received the PUBLISH", test_shared_get(&server.publishes) == 1, "publishes %d\n",
+			test_shared_get(&server.publishes));
 
 	optlist[0].noLocal = 1;
 	optlist[1].retainAsPublished = 1;
@@ -309,19 +312,20 @@ int test_queued_subscribe_many(void)
 	assert("good rc from subscribeMany", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
 
 	MySleep(500L);
-	assert("SUBSCRIBE held back by flow control", server.subscribes == 0, "subscribes %d\n", server.subscribes);
+	assert("SUBSCRIBE held back by flow control", test_shared_get(&server.subscribes) == 0, "subscribes %d\n",
+			test_shared_get(&server.subscribes));
 
 destroy:
 	/* destroy with the SUBSCRIBE command still queued */
 	MQTTAsync_destroy(&c);
-	if (rc == MQTTASYNC_SUCCESS && results.connect_success == 1)
+	if (rc == MQTTASYNC_SUCCESS && test_shared_get(&results.connect_success) == 1)
 	{
-		assert("subscribe onFailure called", results.subscribe_failure == 1,
-				"subscribe onFailure called %d times\n", results.subscribe_failure);
-		assert("subscribe failure code", results.subscribe_failure_code == MQTTASYNC_OPERATION_INCOMPLETE,
-				"code was %d\n", results.subscribe_failure_code);
-		assert("subscribe onSuccess not called", results.subscribe_success == 0,
-				"subscribe onSuccess called %d times\n", results.subscribe_success);
+		assert("subscribe onFailure called", test_shared_get(&results.subscribe_failure) == 1,
+				"subscribe onFailure called %d times\n", test_shared_get(&results.subscribe_failure));
+		assert("subscribe failure code", test_shared_get(&results.subscribe_failure_code) == MQTTASYNC_OPERATION_INCOMPLETE,
+				"code was %d\n", test_shared_get(&results.subscribe_failure_code));
+		assert("subscribe onSuccess not called", test_shared_get(&results.subscribe_success) == 0,
+				"subscribe onSuccess called %d times\n", test_shared_get(&results.subscribe_success));
 	}
 stop:
 	mqtt_server_stop(server.server);
