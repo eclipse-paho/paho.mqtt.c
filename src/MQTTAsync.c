@@ -47,6 +47,7 @@
  *    Ian Craggs - don't let a connect change the connect data of one in progress
  *    Ian Craggs - don't copy an empty payload, and reject a bad payload or length - issue #1766
  *    Ian Craggs - API calls from callbacks don't lock the mutex again, and no requests while destroying - issues #1750, #1751
+ *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -362,6 +363,12 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		goto exit;
 	}
 
+	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
+	{
+		rc = MQTTASYNC_BAD_STRUCTURE;
+		goto exit;
+	}
+
 	if (strlen(clientId) == 0 && persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
 	{
 		rc = MQTTASYNC_PERSISTENCE_ERROR;
@@ -622,6 +629,44 @@ static int MQTTAsync_connectInProgress(MQTTAsyncs* m)
 	return rc;
 }
 
+/**
+ * Is any connect field longer than the 65535 bytes that its 2-byte length field can describe?
+ * @param options the connect options, already checked for their structure versions
+ * @param MQTTVersion the MQTT version to connect with
+ * @return 1 if one is, otherwise 0
+ */
+static int MQTTAsync_connectFieldsTooLong(const MQTTAsync_connectOptions* options, int MQTTVersion)
+{
+	int rc = 0;
+
+	if (options->username && strlen(options->username) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (options->password && strlen(options->password) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (!options->password && options->struct_version >= 5 && options->binarypwd.data &&
+			(options->binarypwd.len < 0 || options->binarypwd.len > MQTT_MAX_FIELD_LENGTH))
+		rc = 1;
+	else if (options->will)
+	{
+		if (strlen(options->will->topicName) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+		else if (options->will->struct_version == 1 && options->will->payload.data)
+		{
+			if (options->will->payload.len < 0 || options->will->payload.len > MQTT_MAX_FIELD_LENGTH)
+				rc = 1;
+		}
+		else if (options->will->message && strlen(options->will->message) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+	}
+	/* the properties only exist in version 6 and later structures */
+	if (rc == 0 && MQTTVersion >= MQTTVERSION_5 && options->struct_version >= 6 &&
+			(!MQTTProperties_lengthsValid(options->connectProperties) ||
+			 !MQTTProperties_lengthsValid(options->willProperties)))
+		rc = 1;
+	return rc;
+}
+
+
 int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 {
 	MQTTAsyncs* m = handle;
@@ -696,6 +741,11 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 		(options->password && !UTF8_validateString(options->password)))
 	{
 		rc = MQTTASYNC_BAD_UTF8_STRING;
+		goto exit;
+	}
+	if (MQTTAsync_connectFieldsTooLong(options, MQTTVersion))
+	{
+		rc = MQTTASYNC_BAD_STRUCTURE;
 		goto exit;
 	}
 	if (MQTTVersion >= MQTTVERSION_5 && options->struct_version < 6)
@@ -1049,12 +1099,20 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 			rc = MQTTASYNC_BAD_UTF8_STRING;
 			break;
 		}
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTASYNC_BAD_STRUCTURE;
+			break;
+		}
 		if (qos[i] < 0 || qos[i] > 2)
 		{
 			rc = MQTTASYNC_BAD_QOS;
 			break;
 		}
 	}
+	if (rc == MQTTASYNC_SUCCESS && response && response->struct_version >= 1 &&
+			m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(&response->properties))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	if (rc != MQTTASYNC_SUCCESS)
 		; /* don't overwrite a previous error code */
 	else if ((msgid = MQTTAsync_assignMsgId(m)) == 0)
@@ -1220,7 +1278,15 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 			rc = MQTTASYNC_BAD_UTF8_STRING;
 			break;
 		}
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTASYNC_BAD_STRUCTURE;
+			break;
+		}
 	}
+	if (rc == MQTTASYNC_SUCCESS && response && response->struct_version >= 1 &&
+			m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(&response->properties))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	if (rc != MQTTASYNC_SUCCESS)
 		; /* don't overwrite a previous error code */
 	else if ((msgid = MQTTAsync_assignMsgId(m)) == 0)
@@ -1321,6 +1387,10 @@ static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int pa
 
 	if (!UTF8_validateString(destinationName))
 		rc = MQTTASYNC_BAD_UTF8_STRING;
+	else if (strlen(destinationName) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTASYNC_BAD_STRUCTURE;
+	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	else if (qos < 0 || qos > 2)
 		rc = MQTTASYNC_BAD_QOS;
 	else if (payloadlen < 0)
@@ -1458,6 +1528,8 @@ int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* op
 	FUNC_ENTRY;
 	locked = MQTTAsync_lockUnlessHeld();
 	if (options != NULL && (strncmp(options->struct_id, "MQTD", 4) != 0 || options->struct_version < 0 || options->struct_version > 1))
+		rc = MQTTASYNC_BAD_STRUCTURE;
+	else if (options != NULL && options->struct_version >= 1 && !MQTTProperties_lengthsValid(&options->properties))
 		rc = MQTTASYNC_BAD_STRUCTURE;
 	else
 		rc = MQTTAsync_disconnect1(handle, options, 0);

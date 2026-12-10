@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2017, 2024 IBM Corp. and others
+ * Copyright (c) 2017, 2026 IBM Corp. and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,8 +10,16 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
+ *    Ian Craggs - refuse property values longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 #if !defined(MQTTPROPERTIES_H)
@@ -136,7 +144,10 @@ int MQTTProperties_len(const MQTTProperties* props);
  * or build with the HIGH_PERFORMANCE option which disables the heap tracking.
  * @param props The property list to add the property to.
  * @param prop The property to add to the list.
- * @return 0 on success, -1 on failure.
+ * @return 0 on success, otherwise a negative value: MQTT_INVALID_PROPERTY_ID for an unknown
+ * property, MQTTCLIENT_BAD_STRUCTURE or MQTTASYNC_BAD_STRUCTURE (both -8) for a string or binary
+ * value longer than 65535 bytes,
+ * or -99 if memory couldn't be allocated.
  */
 LIBMQTT_API int MQTTProperties_add(MQTTProperties* props, const MQTTProperty* prop);
 
@@ -147,6 +158,13 @@ LIBMQTT_API int MQTTProperties_add(MQTTProperties* props, const MQTTProperty* pr
  * @return whether the write succeeded or not: number of bytes written, or < 0 on failure.
  */
 int MQTTProperties_write(char** pptr, const MQTTProperties* properties);
+
+/**
+ * Are all the string and binary values in a property list short enough for their 2-byte length fields?
+ * @param properties pointer to the property list, can be NULL
+ * @return 1 if they are, or there are none, otherwise 0
+ */
+int MQTTProperties_lengthsValid(const MQTTProperties* properties);
 
 /**
  * Reads a property list from a character buffer into an array.

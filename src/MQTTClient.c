@@ -44,6 +44,7 @@
  *    Ian Craggs - MQTT 5.0 support
  *    Sven Gambel - add generic proxy support
  *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, issue #1744
+ *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -432,6 +433,12 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 	if (!UTF8_validateString(clientId))
 	{
 		rc = MQTTCLIENT_BAD_UTF8_STRING;
+		goto exit;
+	}
+
+	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
 		goto exit;
 	}
 
@@ -1751,6 +1758,43 @@ MQTTResponse MQTTClient_connect5(MQTTClient handle, MQTTClient_connectOptions* o
 }
 
 
+/**
+ * Is any connect field longer than the 65535 bytes that its 2-byte length field can describe?
+ * @param options the connect options, already checked for their structure versions
+ * @param connectProperties the MQTT 5 connect properties, can be NULL
+ * @param willProperties the MQTT 5 will properties, can be NULL
+ * @return 1 if one is, otherwise 0
+ */
+static int MQTTClient_connectFieldsTooLong(const MQTTClient_connectOptions* options,
+		const MQTTProperties* connectProperties, const MQTTProperties* willProperties)
+{
+	int rc = 0;
+
+	if (options->username && strlen(options->username) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (options->password && strlen(options->password) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (!options->password && options->struct_version >= 5 && options->binarypwd.data &&
+			(options->binarypwd.len < 0 || options->binarypwd.len > MQTT_MAX_FIELD_LENGTH))
+		rc = 1;
+	else if (options->will)
+	{
+		if (strlen(options->will->topicName) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+		else if (options->will->struct_version == 1 && options->will->payload.data)
+		{
+			if (options->will->payload.len < 0 || options->will->payload.len > MQTT_MAX_FIELD_LENGTH)
+				rc = 1;
+		}
+		else if (options->will->message && strlen(options->will->message) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+	}
+	if (rc == 0 && (!MQTTProperties_lengthsValid(connectProperties) || !MQTTProperties_lengthsValid(willProperties)))
+		rc = 1;
+	return rc;
+}
+
+
 MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions* options,
 		MQTTProperties* connectProperties, MQTTProperties* willProperties)
 {
@@ -1839,6 +1883,12 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 		(options->password && !UTF8_validateString(options->password)))
 	{
 		rc.reasonCode = MQTTCLIENT_BAD_UTF8_STRING;
+		goto exit;
+	}
+
+	if (MQTTClient_connectFieldsTooLong(options, connectProperties, willProperties))
+	{
+		rc.reasonCode = MQTTCLIENT_BAD_STRUCTURE;
 		goto exit;
 	}
 
@@ -1997,6 +2047,8 @@ int MQTTClient_disconnect5(MQTTClient handle, int timeout, enum MQTTReasonCodes 
 {
 	int rc = 0;
 
+	if (!MQTTProperties_lengthsValid(props))
+		return MQTTCLIENT_BAD_STRUCTURE;
 	Paho_thread_lock_mutex(mqttclient_mutex);
 	rc = MQTTClient_disconnect1(handle, timeout, 0, 1, reason, props, 1);
 	Paho_thread_unlock_mutex(mqttclient_mutex);
@@ -2053,11 +2105,22 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 			goto exit;
 		}
 
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+			goto exit;
+		}
+
 		if (qos[i] < 0 || qos[i] > 2)
 		{
 			rc = MQTTCLIENT_BAD_QOS;
 			goto exit;
 		}
+	}
+	if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
 	}
 	if ((msgid = MQTTProtocol_assignMsgId(m->c)) == 0)
 	{
@@ -2231,6 +2294,17 @@ MQTTResponse MQTTClient_unsubscribeMany5(MQTTClient handle, int count, char* con
 			rc = MQTTCLIENT_BAD_UTF8_STRING;
 			goto exit;
 		}
+
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+			goto exit;
+		}
+	}
+	if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
 	}
 	if ((msgid = MQTTProtocol_assignMsgId(m->c)) == 0)
 	{
@@ -2355,6 +2429,10 @@ MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topicName, int p
 		rc = MQTTCLIENT_DISCONNECTED;
 	else if (!UTF8_validateString(topicName))
 		rc = MQTTCLIENT_BAD_UTF8_STRING;
+	else if (strlen(topicName) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(properties))
+		rc = MQTTCLIENT_BAD_STRUCTURE;
 
 	if (rc != MQTTCLIENT_SUCCESS)
 		goto exit;

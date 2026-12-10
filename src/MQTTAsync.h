@@ -32,6 +32,7 @@
  *    Ian Craggs - document that a connect is ignored while another is in progress
  *    Ian Craggs - document the payload checks of MQTTAsync_send - issue #1766
  *    Ian Craggs - document API calls in callbacks, and in destroy's failure callbacks - issues #1750, #1751
+ *    Ian Craggs - document MQTTASYNC_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /********************************************************************/
@@ -162,7 +163,8 @@
 #define MQTTASYNC_TOPICNAME_TRUNCATED -7
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
- * and version number.
+ * and version number, or a string or binary field, such as a topic, client ID, user name,
+ * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
  */
 #define MQTTASYNC_BAD_STRUCTURE -8
 /**

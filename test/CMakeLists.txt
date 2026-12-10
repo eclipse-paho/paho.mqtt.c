@@ -4056,3 +4056,25 @@ if((PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL) AND NOT WIN32)
 		)
 	endif()
 endif()
+
+# Issue 1746: fields longer than 65535 bytes are refused, by MQTTAsync and MQTTClient
+set(ISSUE1746_NAMES "" create connect mqtt5-requests mqtt311-requests)
+foreach(SUFFIX -static "")
+	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+		add_executable(test_issue1746${SUFFIX} test_issue1746.c)
+		target_link_libraries(test_issue1746${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+		add_executable(test_issue1746_sync${SUFFIX} test_issue1746_sync.c)
+		target_link_libraries(test_issue1746_sync${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+
+		foreach(API "" _sync)
+			foreach(TEST_NO 1 2 3 4)
+				list(GET ISSUE1746_NAMES ${TEST_NO} TEST_NAME)
+				add_test(
+					NAME test_issue1746${API}-${TEST_NO}-${TEST_NAME}${SUFFIX}
+					COMMAND "test_issue1746${API}${SUFFIX}" "--test_no" "${TEST_NO}" "--connection" ${MQTT_TEST_BROKER}
+				)
+				set_tests_properties(test_issue1746${API}-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 60)
+			endforeach()
+		endforeach()
+	endif()
+endforeach()
