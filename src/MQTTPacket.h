@@ -10,12 +10,20 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - big endian Linux reversed definition
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - MQTT_MAX_FIELD_LENGTH - issue #1746
  *******************************************************************************/
 
 #if !defined(MQTTPACKET_H)
@@ -233,6 +241,9 @@ void writeChar(char** pptr, char c);
 void writeInt(char** pptr, int anInt);
 void writeUTF(char** pptr, const char* string);
 void writeData(char** pptr, const void* data, int datalen);
+
+/** The longest string or binary field that a packet can carry: its 2-byte length can't describe more */
+#define MQTT_MAX_FIELD_LENGTH 65535
 
 const char* MQTTPacket_name(int ptype);
 

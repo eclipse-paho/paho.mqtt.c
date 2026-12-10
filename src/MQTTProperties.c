@@ -20,6 +20,7 @@
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - bound each property by the property length, found by fuzzing
+ *    Ian Craggs - refuse property values longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 #include "MQTTProperties.h"
@@ -32,6 +33,9 @@
 #include <memory.h>
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof(a[0]))
+
+/* the value of both MQTTCLIENT_BAD_STRUCTURE and MQTTASYNC_BAD_STRUCTURE */
+#define BAD_STRUCTURE -8
 
 static struct nameToType
 {
@@ -102,6 +106,45 @@ int MQTTProperties_len(const MQTTProperties* props)
 
 
 /**
+ * Are the string and binary values of a property short enough for their 2-byte length fields?
+ * @param prop the property
+ * @param type the property's type
+ * @return 1 if they are, otherwise 0
+ */
+static int MQTTProperty_lengthsValid(const MQTTProperty* prop, int type)
+{
+  int rc = 1;
+
+  if (type == MQTTPROPERTY_TYPE_BINARY_DATA || type == MQTTPROPERTY_TYPE_UTF_8_ENCODED_STRING ||
+      type == MQTTPROPERTY_TYPE_UTF_8_STRING_PAIR)
+  {
+    if (prop->value.data.len < 0 || prop->value.data.len > MQTT_MAX_FIELD_LENGTH)
+      rc = 0;
+    else if (type == MQTTPROPERTY_TYPE_UTF_8_STRING_PAIR &&
+             (prop->value.value.len < 0 || prop->value.value.len > MQTT_MAX_FIELD_LENGTH))
+      rc = 0;
+  }
+  return rc;
+}
+
+
+int MQTTProperties_lengthsValid(const MQTTProperties* props)
+{
+  int i = 0;
+
+  if (props != NULL && props->array != NULL)
+  {
+    for (i = 0; i < props->count; ++i)
+    {
+      if (!MQTTProperty_lengthsValid(&props->array[i], MQTTProperty_getType(props->array[i].identifier)))
+        return 0;
+    }
+  }
+  return 1;
+}
+
+
+/**
  * Add a new property to a property list
  * @param props the property list
  * @param prop the new property
@@ -122,7 +165,12 @@ int MQTTProperties_add(MQTTProperties* props, const MQTTProperty* prop)
     rc = MQTT_INVALID_PROPERTY_ID;
     goto exit;
   }
-  else if (props->array == NULL)
+  if (!MQTTProperty_lengthsValid(prop, type))
+  {
+    rc = BAD_STRUCTURE;
+    goto exit;
+  }
+  if (props->array == NULL)
   {
     props->max_count = 10;
     props->array = malloc(sizeof(MQTTProperty) * props->max_count);

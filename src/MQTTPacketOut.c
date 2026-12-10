@@ -25,6 +25,7 @@
  *    Ian Craggs - binary password and will payload
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - free all the properties when a SUBACK or UNSUBACK is rejected, found by fuzzing
+ *    Ian Craggs - don't send a field longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -82,6 +83,19 @@ int MQTTPacket_send_connect(Clients* client, int MQTTVersion,
 				goto exit_nofree;
 		}
 		connectProperties = &localConnectProperties;
+	}
+
+	/* a field longer than its 2-byte length can describe would corrupt the packet */
+	if (strlen(client->clientID) > MQTT_MAX_FIELD_LENGTH ||
+		(client->will && (strlen(client->will->topic) > MQTT_MAX_FIELD_LENGTH ||
+			client->will->payloadlen < 0 || client->will->payloadlen > MQTT_MAX_FIELD_LENGTH)) ||
+		(client->username && strlen(client->username) > MQTT_MAX_FIELD_LENGTH) ||
+		(client->password && (client->passwordlen < 0 || client->passwordlen > MQTT_MAX_FIELD_LENGTH)) ||
+		(MQTTVersion >= MQTTVERSION_5 && (!MQTTProperties_lengthsValid(connectProperties) ||
+			(client->will && !MQTTProperties_lengthsValid(willProperties)))))
+	{
+		Log(LOG_ERROR, -1, "A connect field is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		goto exit_nofree;
 	}
 
 	len = ((MQTTVersion == MQTTVERSION_3_1) ? 12 : 10) + (int)strlen(client->clientID)+2;
@@ -274,9 +288,25 @@ int MQTTPacket_send_subscribe(List* topics, List* qoss, MQTTSubscribe_options* o
 
 	datalen = 2 + topics->count * 3; /* utf length + char qos == 3 */
 	while (ListNextElement(topics, &elem))
-		datalen += (int)strlen((char*)(elem->content));
+	{
+		size_t topiclen = strlen((char*)(elem->content));
+
+		if (topiclen > MQTT_MAX_FIELD_LENGTH) /* would corrupt the packet */
+		{
+			Log(LOG_ERROR, -1, "A topic filter is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
+		datalen += (int)topiclen;
+	}
 	if (client->MQTTVersion >= MQTTVERSION_5)
+	{
+		if (!MQTTProperties_lengthsValid(props))
+		{
+			Log(LOG_ERROR, -1, "A property value is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
 		datalen += MQTTProperties_len(props);
+	}
 
 	ptr = data = malloc(datalen);
 	if (ptr == NULL)
@@ -408,9 +438,25 @@ int MQTTPacket_send_unsubscribe(List* topics, MQTTProperties* props, int msgid, 
 
 	datalen = 2 + topics->count * 2; /* utf length == 2 */
 	while (ListNextElement(topics, &elem))
-		datalen += (int)strlen((char*)(elem->content));
+	{
+		size_t topiclen = strlen((char*)(elem->content));
+
+		if (topiclen > MQTT_MAX_FIELD_LENGTH) /* would corrupt the packet */
+		{
+			Log(LOG_ERROR, -1, "A topic filter is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
+		datalen += (int)topiclen;
+	}
 	if (client->MQTTVersion >= MQTTVERSION_5)
+	{
+		if (!MQTTProperties_lengthsValid(props))
+		{
+			Log(LOG_ERROR, -1, "A property value is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
 		datalen += MQTTProperties_len(props);
+	}
 	ptr = data = malloc(datalen);
 	if (ptr == NULL)
 		goto exit;

@@ -25,6 +25,7 @@
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - fix overflow in readInt4 and topic leaks in MQTTPacket_publish, found by fuzzing
  *    Ian Craggs - an MQTT 5 AUTH packet has no packet identifier
+ *    Ian Craggs - don't send a topic or property longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -527,6 +528,12 @@ int MQTTPacket_send_disconnect(Clients* client, enum MQTTReasonCodes reason, MQT
 	header.byte = 0;
 	header.bits.type = DISCONNECT;
 
+	if (props && !MQTTProperties_lengthsValid(props))
+	{
+		/* they would corrupt the packet, so disconnect without them */
+		Log(LOG_ERROR, -1, "A disconnect property value is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		props = NULL;
+	}
 	if (client->MQTTVersion >= 5 && (props || reason != MQTTREASONCODE_SUCCESS))
 	{
 		size_t buflen = 1 + ((props == NULL) ? 0 : MQTTProperties_len(props));
@@ -913,6 +920,13 @@ int MQTTPacket_send_publish(Publish* pack, int dup, int qos, int retained, netwo
 	int rc = SOCKET_ERROR;
 
 	FUNC_ENTRY;
+	/* a topic or property longer than its 2-byte length can describe would corrupt the packet */
+	if (strlen(pack->topic) > MQTT_MAX_FIELD_LENGTH ||
+		(pack->MQTTVersion >= 5 && !MQTTProperties_lengthsValid(&pack->properties)))
+	{
+		Log(LOG_ERROR, -1, "A publish field is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		goto exit;
+	}
 	topiclen = malloc(2);
 	if (topiclen == NULL)
 		goto exit;

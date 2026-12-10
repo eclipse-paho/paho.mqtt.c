@@ -10,12 +10,20 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - multiple server connection support
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - remove const from eyecatchers #168
+ *    Ian Craggs - document MQTTCLIENT_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -168,7 +176,8 @@
 #define MQTTCLIENT_TOPICNAME_TRUNCATED -7
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
- * and version number.
+ * and version number, or a string or binary field, such as a topic, client ID, user name,
+ * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
  */
 #define MQTTCLIENT_BAD_STRUCTURE -8
 /**

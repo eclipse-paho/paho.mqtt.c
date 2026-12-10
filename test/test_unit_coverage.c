@@ -20,6 +20,7 @@
  * Contributors:
  *.  Ian Craggs - initial implementation and documentation
  *    Ian Craggs - tests for received acks, including MQTT 5 AUTH
+ *    Ian Craggs - tests for fields longer than a 2-byte length allows - issue #1746
  *******************************************************************************/
 
 /**
@@ -1179,6 +1180,193 @@ static void test_log_trace_queue_shrink(void)
 }
 
 
+/* ---------------------------------------------------------------------- */
+/* Fields longer than their 2-byte length field can describe (issue #1746) */
+/* ---------------------------------------------------------------------- */
+
+static void test_property_lengths(void)
+{
+	MQTTProperties props = MQTTProperties_initializer;
+	MQTTProperties manual = MQTTProperties_initializer;
+	MQTTProperty prop;
+	MQTTProperty manual_prop;
+	char* data = malloc(MQTT_MAX_FIELD_LENGTH + 1);
+	int rc;
+
+	if (data == NULL)
+	{
+		TEST_EXPECT("allocate the long property value", 0);
+		return;
+	}
+	memset(data, 'a', MQTT_MAX_FIELD_LENGTH + 1);
+
+	memset(&prop, 0, sizeof(prop));
+	prop.identifier = MQTTPROPERTY_CODE_CONTENT_TYPE;
+	prop.value.data.data = data;
+	prop.value.data.len = MQTT_MAX_FIELD_LENGTH;
+	rc = MQTTProperties_add(&props, &prop);
+	TEST_EXPECT("MQTTProperties_add accepts a string of 65535 bytes", rc == 0 && props.count == 1);
+
+	prop.value.data.len = MQTT_MAX_FIELD_LENGTH + 1;
+	rc = MQTTProperties_add(&props, &prop);
+	TEST_EXPECT("MQTTProperties_add rejects a string of 65536 bytes",
+			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+
+	prop.identifier = MQTTPROPERTY_CODE_CORRELATION_DATA;
+	rc = MQTTProperties_add(&props, &prop);
+	TEST_EXPECT("MQTTProperties_add rejects binary data of 65536 bytes",
+			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+
+	prop.identifier = MQTTPROPERTY_CODE_USER_PROPERTY;
+	prop.value.data.len = 4;
+	prop.value.value.data = data;
+	prop.value.value.len = MQTT_MAX_FIELD_LENGTH + 1;
+	rc = MQTTProperties_add(&props, &prop);
+	TEST_EXPECT("MQTTProperties_add rejects a user property value of 65536 bytes",
+			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+
+	prop.value.data.len = MQTT_MAX_FIELD_LENGTH + 1;
+	prop.value.value.len = 4;
+	rc = MQTTProperties_add(&props, &prop);
+	TEST_EXPECT("MQTTProperties_add rejects a user property name of 65536 bytes",
+			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+
+	TEST_EXPECT("MQTTProperties_lengthsValid accepts a list built by MQTTProperties_add",
+			MQTTProperties_lengthsValid(&props) == 1);
+	TEST_EXPECT("MQTTProperties_lengthsValid accepts NULL", MQTTProperties_lengthsValid(NULL) == 1);
+
+	/* a list built without MQTTProperties_add */
+	memset(&manual_prop, 0, sizeof(manual_prop));
+	manual_prop.identifier = MQTTPROPERTY_CODE_RESPONSE_TOPIC;
+	manual_prop.value.data.data = data;
+	manual_prop.value.data.len = MQTT_MAX_FIELD_LENGTH + 1;
+	manual.array = &manual_prop;
+	manual.count = manual.max_count = 1;
+	TEST_EXPECT("MQTTProperties_lengthsValid rejects a string of 65536 bytes",
+			MQTTProperties_lengthsValid(&manual) == 0);
+
+	MQTTProperties_free(&props);
+	free(data);
+}
+
+
+#if !defined(_WIN32)
+#define SERIALIZER_CASES 7
+static int pairs[SERIALIZER_CASES][2];
+static int pair_count = 0;
+
+/* A new socket pair for each case, kept open to the end, so that a write left pending on one
+ * by a serializer without the length checks can't affect the next case through a reused fd.
+ * Returns the end to write to, or -1. */
+static int new_pair(void)
+{
+	int bufsize = 4 * MQTT_MAX_FIELD_LENGTH; /* room for a whole packet of 65 KB */
+	int* fds = pairs[pair_count];
+
+	if (pair_count == SERIALIZER_CASES || socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+		return -1;
+	++pair_count;
+	/* neither end blocks: bytes_sent stops when nothing is left, and a serializer that
+	 * writes more than the socket buffer holds fails the test instead of hanging it */
+	fcntl(fds[0], F_SETFL, fcntl(fds[0], F_GETFL, 0) | O_NONBLOCK);
+	fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL, 0) | O_NONBLOCK);
+	setsockopt(fds[0], SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize));
+	setsockopt(fds[1], SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize));
+	return fds[0];
+}
+
+
+/* how many bytes a serializer wrote to the newest socket pair */
+static ssize_t bytes_sent(void)
+{
+	char buf[1024];
+	ssize_t total = 0, got;
+
+	while ((got = read(pairs[pair_count - 1][1], buf, sizeof(buf))) > 0)
+		total += got;
+	return total;
+}
+
+
+static void test_serializer_lengths(void)
+{
+	char* topic = malloc(MQTT_MAX_FIELD_LENGTH + 2);
+	char shorttopic[] = "issue1746";
+	Clients client;
+	Publish pub;
+	List* topics = NULL;
+	List* qoss = NULL;
+	int qos = 1;
+	int rc, i;
+
+	if (topic == NULL)
+	{
+		TEST_EXPECT("allocate the long topic", 0);
+		return;
+	}
+	memset(topic, 'a', MQTT_MAX_FIELD_LENGTH + 1);
+	topic[MQTT_MAX_FIELD_LENGTH + 1] = '\0';
+	Socket_outInitialize();
+
+	memset(&client, 0, sizeof(client));
+	client.MQTTVersion = MQTTVERSION_3_1_1;
+	client.clientID = topic;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_connect(&client, MQTTVERSION_3_1_1, NULL, NULL);
+	TEST_EXPECT("MQTTPacket_send_connect refuses a client ID of 65536 bytes",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	client.clientID = shorttopic;
+	client.username = topic;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_connect(&client, MQTTVERSION_3_1_1, NULL, NULL);
+	TEST_EXPECT("MQTTPacket_send_connect refuses a user name of 65536 bytes",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+	client.username = NULL;
+
+	memset(&pub, 0, sizeof(pub));
+	pub.topic = topic;
+	pub.MQTTVersion = MQTTVERSION_3_1_1;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1746");
+	TEST_EXPECT("MQTTPacket_send_publish refuses a topic of 65536 bytes",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	/* the topic is sent with one byte less, so the test above sees the length check */
+	topic[MQTT_MAX_FIELD_LENGTH] = '\0';
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1746");
+	TEST_EXPECT("MQTTPacket_send_publish sends a topic of 65535 bytes",
+			rc == TCPSOCKET_COMPLETE && bytes_sent() == 1 + 3 + 2 + MQTT_MAX_FIELD_LENGTH);
+	topic[MQTT_MAX_FIELD_LENGTH] = 'a';
+
+	topics = ListInitialize();
+	qoss = ListInitialize();
+	ListAppend(topics, topic, strlen(topic) + 1);
+	ListAppend(qoss, &qos, sizeof(qos));
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_subscribe(topics, qoss, NULL, NULL, 1, 0, &client);
+	TEST_EXPECT("MQTTPacket_send_subscribe refuses a topic filter of 65536 bytes",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_unsubscribe(topics, NULL, 1, 0, &client);
+	TEST_EXPECT("MQTTPacket_send_unsubscribe refuses a topic filter of 65536 bytes",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	/* the lists don't own their contents */
+	ListFreeNoContent(topics);
+	ListFreeNoContent(qoss);
+	for (i = 0; i < pair_count; ++i)
+	{
+		close(pairs[i][0]);
+		close(pairs[i][1]);
+	}
+	free(topic);
+}
+#endif
+
+
 int main(int argc, char** argv)
 {
 	(void)argc;
@@ -1200,6 +1388,10 @@ int main(int argc, char** argv)
 	test_proxy();
 	test_utf8();
 	test_mqtt_properties();
+	test_property_lengths();
+#if !defined(_WIN32)
+	test_serializer_lengths();
+#endif
 	test_ack_packets();
 #if !defined(_WIN32)
 	test_websocket_upgrade_fragmented();
