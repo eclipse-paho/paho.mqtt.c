@@ -4078,3 +4078,19 @@ foreach(SUFFIX -static "")
 		endforeach()
 	endif()
 endforeach()
+
+# Unit tests for the connect options that MQTTClient and MQTTAsync check and copy in the same
+# way. Internal functions are called, so the static libraries are used, with and without OpenSSL
+# as the client structure depends on it.
+if(PAHO_BUILD_STATIC)
+	add_executable(test_client_options test_client_options.c)
+	target_link_libraries(test_client_options paho-mqtt3a-static)
+	add_test(NAME test_client_options COMMAND "test_client_options")
+
+	if(PAHO_WITH_SSL)
+		add_executable(test_client_options-ssl test_client_options.c)
+		target_compile_definitions(test_client_options-ssl PRIVATE OPENSSL=1)
+		target_link_libraries(test_client_options-ssl paho-mqtt3as-static)
+		add_test(NAME test_client_options-ssl COMMAND "test_client_options-ssl")
+	endif()
+endif()
