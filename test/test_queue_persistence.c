@@ -19,6 +19,7 @@
  *
  * Contributors:
  *    Roman Ondráček - initial implementation
+ *    Ian Craggs - define snprintf for Visual Studio 2013
  *******************************************************************************/
 
 /**
@@ -77,6 +78,9 @@ typedef MQTTClient_message Message;
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#if defined(_MSC_VER) && _MSC_VER < 1900
+#define snprintf _snprintf /* Visual Studio 2013 and earlier have no snprintf */
+#endif
 #include <stdarg.h>
 #include <time.h>
 
