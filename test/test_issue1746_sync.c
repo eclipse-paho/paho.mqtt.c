@@ -27,7 +27,7 @@
  * written with only the low 16 bits of its length, so the server read the rest of it as the
  * following fields of the packet.
  *
- * Each API call that takes such a field now returns MQTTCLIENT_BAD_STRUCTURE for one of 65536
+ * Each API call that takes such a field now returns MQTTCLIENT_FIELD_TOO_LONG for one of 65536
  * bytes, and sends nothing: create (client ID), connect (user name, password, will topic and
  * payload, properties), publish and publishMessage (topic, properties), subscribe and
  * unsubscribe (topic filters, properties) and disconnect (properties). After the rejected requests, the
@@ -206,7 +206,7 @@ static MQTTProperties long_properties(void)
 
 
 #define assert_too_long(what, rc) \
-	assert(what " is refused", rc == MQTTCLIENT_BAD_STRUCTURE, "rc was %d\n", rc)
+	assert(what " is refused", rc == MQTTCLIENT_FIELD_TOO_LONG, "rc was %d\n", rc)
 
 
 static int create_client(MQTTClient* c, const char* clientid, int MQTTVersion)
@@ -289,6 +289,7 @@ static void check_round_trip(MQTTClient c, int MQTTVersion)
 int test1(struct Options options)
 {
 	MQTTClient c = NULL;
+	const char* text = NULL;
 	int rc;
 
 	MyLog(LOGA_INFO, "Starting test 1 - create with a client ID of 65536 bytes");
@@ -301,6 +302,10 @@ int test1(struct Options options)
 	rc = MQTTClient_create(&c, options.connection, longest, MQTTCLIENT_PERSISTENCE_NONE, NULL);
 	assert("a client ID of 65535 bytes is accepted", rc == MQTTCLIENT_SUCCESS, "rc was %d\n", rc);
 	MQTTClient_destroy(&c);
+
+	text = MQTTClient_strerror(MQTTCLIENT_FIELD_TOO_LONG);
+	assert("MQTTClient_strerror describes MQTTCLIENT_FIELD_TOO_LONG",
+			text != NULL && strstr(text, "65535") != NULL, "text was %s\n", text ? text : "NULL");
 
 	MyLog(LOGA_INFO, "TEST1: test %s. %d tests run, %d failures.",
 			(failures == 0) ? "passed" : "failed", tests, failures);

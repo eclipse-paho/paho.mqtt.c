@@ -27,7 +27,7 @@
  * written with only the low 16 bits of its length, so the server read the rest of it as the
  * following fields of the packet.
  *
- * Each API call that takes such a field now returns MQTTASYNC_BAD_STRUCTURE for one of 65536
+ * Each API call that takes such a field now returns MQTTASYNC_FIELD_TOO_LONG for one of 65536
  * bytes, and sends nothing: create (client ID), connect (user name, password, will topic and
  * payload, properties), send and sendMessage (topic, properties), subscribe and unsubscribe
  * (topic filters, properties) and disconnect (properties). After the rejected requests, the
@@ -345,12 +345,13 @@ static void disconnect_client(MQTTAsync c, int MQTTVersion)
 
 
 #define assert_too_long(what, rc) \
-	assert(what " is refused", rc == MQTTASYNC_BAD_STRUCTURE, "rc was %d\n", rc)
+	assert(what " is refused", rc == MQTTASYNC_FIELD_TOO_LONG, "rc was %d\n", rc)
 
 
 int test1(struct Options options)
 {
 	MQTTAsync c = NULL;
+	const char* text = NULL;
 	int rc;
 
 	MyLog(LOGA_INFO, "Starting test 1 - create with a client ID of 65536 bytes");
@@ -363,6 +364,10 @@ int test1(struct Options options)
 	rc = MQTTAsync_create(&c, options.connection, longest, MQTTCLIENT_PERSISTENCE_NONE, NULL);
 	assert("a client ID of 65535 bytes is accepted", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
 	MQTTAsync_destroy(&c);
+
+	text = MQTTAsync_strerror(MQTTASYNC_FIELD_TOO_LONG);
+	assert("MQTTAsync_strerror describes MQTTASYNC_FIELD_TOO_LONG",
+			text != NULL && strstr(text, "65535") != NULL, "text was %s\n", text ? text : "NULL");
 
 	MyLog(LOGA_INFO, "TEST1: test %s. %d tests run, %d failures.",
 			(failures == 0) ? "passed" : "failed", tests, failures);

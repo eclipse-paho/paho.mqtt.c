@@ -1210,12 +1210,12 @@ static void test_property_lengths(void)
 	prop.value.data.len = MQTT_MAX_FIELD_LENGTH + 1;
 	rc = MQTTProperties_add(&props, &prop);
 	TEST_EXPECT("MQTTProperties_add rejects a string of 65536 bytes",
-			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+			rc == MQTT_PROPERTY_VALUE_TOO_LONG && props.count == 1);
 
 	prop.identifier = MQTTPROPERTY_CODE_CORRELATION_DATA;
 	rc = MQTTProperties_add(&props, &prop);
 	TEST_EXPECT("MQTTProperties_add rejects binary data of 65536 bytes",
-			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+			rc == MQTT_PROPERTY_VALUE_TOO_LONG && props.count == 1);
 
 	prop.identifier = MQTTPROPERTY_CODE_USER_PROPERTY;
 	prop.value.data.len = 4;
@@ -1223,13 +1223,13 @@ static void test_property_lengths(void)
 	prop.value.value.len = MQTT_MAX_FIELD_LENGTH + 1;
 	rc = MQTTProperties_add(&props, &prop);
 	TEST_EXPECT("MQTTProperties_add rejects a user property value of 65536 bytes",
-			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+			rc == MQTT_PROPERTY_VALUE_TOO_LONG && props.count == 1);
 
 	prop.value.data.len = MQTT_MAX_FIELD_LENGTH + 1;
 	prop.value.value.len = 4;
 	rc = MQTTProperties_add(&props, &prop);
 	TEST_EXPECT("MQTTProperties_add rejects a user property name of 65536 bytes",
-			rc == MQTTASYNC_BAD_STRUCTURE && props.count == 1);
+			rc == MQTT_PROPERTY_VALUE_TOO_LONG && props.count == 1);
 
 	TEST_EXPECT("MQTTProperties_lengthsValid accepts a list built by MQTTProperties_add",
 			MQTTProperties_lengthsValid(&props) == 1);

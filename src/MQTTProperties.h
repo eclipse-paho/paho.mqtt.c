@@ -30,6 +30,8 @@
 #include <stdint.h>
 
 #define MQTT_INVALID_PROPERTY_ID -2
+/** A string or binary property value is longer than the 65535 bytes that MQTT allows */
+#define MQTT_PROPERTY_VALUE_TOO_LONG -3
 
 /** The one byte MQTT V5 property indicator */
 enum MQTTPropertyCodes {
@@ -142,8 +144,7 @@ int MQTTProperties_len(const MQTTProperties* props);
  * @param props The property list to add the property to.
  * @param prop The property to add to the list.
  * @return 0 on success, otherwise a negative value: MQTT_INVALID_PROPERTY_ID for an unknown
- * property, MQTTCLIENT_BAD_STRUCTURE or MQTTASYNC_BAD_STRUCTURE (both -8) for a string or binary
- * value longer than 65535 bytes,
+ * property, MQTT_PROPERTY_VALUE_TOO_LONG for a string or binary value longer than 65535 bytes,
  * or -99 if memory couldn't be allocated.
  */
 LIBMQTT_API int MQTTProperties_add(MQTTProperties* props, const MQTTProperty* prop);

@@ -23,7 +23,7 @@
  *    Ian Craggs - multiple server connection support
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - remove const from eyecatchers #168
- *    Ian Craggs - document MQTTCLIENT_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
+ *    Ian Craggs - MQTTCLIENT_FIELD_TOO_LONG for fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -176,8 +176,7 @@
 #define MQTTCLIENT_TOPICNAME_TRUNCATED -7
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
- * and version number, or a string or binary field, such as a topic, client ID, user name,
- * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
+ * and version number.
  */
 #define MQTTCLIENT_BAD_STRUCTURE -8
 /**
@@ -214,6 +213,11 @@
   * Return code: 0 length will topic on connect
   */
  #define MQTTCLIENT_0_LEN_WILL_TOPIC -17
+ /**
+  * Return code: a string or binary field, such as a topic, client ID, user name, password, will
+  * payload or property value, is longer than the 65535 bytes that MQTT allows. -20 to match MQTTAsync.
+  */
+ #define MQTTCLIENT_FIELD_TOO_LONG -20
 
 
 /**

@@ -441,7 +441,7 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 
 	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
 	{
-		rc = MQTTCLIENT_BAD_STRUCTURE;
+		rc = MQTTCLIENT_FIELD_TOO_LONG;
 		goto exit;
 	}
 
@@ -1891,7 +1891,7 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 
 	if (MQTTClient_connectFieldsTooLong(options, connectProperties, willProperties))
 	{
-		rc.reasonCode = MQTTCLIENT_BAD_STRUCTURE;
+		rc.reasonCode = MQTTCLIENT_FIELD_TOO_LONG;
 		goto exit;
 	}
 
@@ -2051,7 +2051,7 @@ int MQTTClient_disconnect5(MQTTClient handle, int timeout, enum MQTTReasonCodes 
 	int rc = 0;
 
 	if (!MQTTProperties_lengthsValid(props))
-		return MQTTCLIENT_BAD_STRUCTURE;
+		return MQTTCLIENT_FIELD_TOO_LONG;
 	Paho_thread_lock_mutex(mqttclient_mutex);
 	rc = MQTTClient_disconnect1(handle, timeout, 0, 1, reason, props, 1);
 	Paho_thread_unlock_mutex(mqttclient_mutex);
@@ -2110,7 +2110,7 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 
 		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
 		{
-			rc = MQTTCLIENT_BAD_STRUCTURE;
+			rc = MQTTCLIENT_FIELD_TOO_LONG;
 			goto exit;
 		}
 
@@ -2122,7 +2122,7 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 	}
 	if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
 	{
-		rc = MQTTCLIENT_BAD_STRUCTURE;
+		rc = MQTTCLIENT_FIELD_TOO_LONG;
 		goto exit;
 	}
 	if ((msgid = MQTTProtocol_assignMsgId(m->c)) == 0)
@@ -2300,13 +2300,13 @@ MQTTResponse MQTTClient_unsubscribeMany5(MQTTClient handle, int count, char* con
 
 		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
 		{
-			rc = MQTTCLIENT_BAD_STRUCTURE;
+			rc = MQTTCLIENT_FIELD_TOO_LONG;
 			goto exit;
 		}
 	}
 	if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
 	{
-		rc = MQTTCLIENT_BAD_STRUCTURE;
+		rc = MQTTCLIENT_FIELD_TOO_LONG;
 		goto exit;
 	}
 	if ((msgid = MQTTProtocol_assignMsgId(m->c)) == 0)
@@ -2433,9 +2433,9 @@ MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topicName, int p
 	else if (!UTF8_validateString(topicName))
 		rc = MQTTCLIENT_BAD_UTF8_STRING;
 	else if (strlen(topicName) > MQTT_MAX_FIELD_LENGTH)
-		rc = MQTTCLIENT_BAD_STRUCTURE;
+		rc = MQTTCLIENT_FIELD_TOO_LONG;
 	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(properties))
-		rc = MQTTCLIENT_BAD_STRUCTURE;
+		rc = MQTTCLIENT_FIELD_TOO_LONG;
 
 	if (rc != MQTTCLIENT_SUCCESS)
 		goto exit;
@@ -3150,6 +3150,8 @@ const char* MQTTClient_strerror(int code)
       return "Client created for another version of MQTT";
     case MQTTCLIENT_0_LEN_WILL_TOPIC:
       return "Zero length will topic on connect";
+    case MQTTCLIENT_FIELD_TOO_LONG:
+      return "A field is longer than 65535 bytes";
   }
 
   chars = snprintf(buf, sizeof(buf), "Unknown error code %d", code);

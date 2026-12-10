@@ -34,9 +34,6 @@
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof(a[0]))
 
-/* the value of both MQTTCLIENT_BAD_STRUCTURE and MQTTASYNC_BAD_STRUCTURE */
-#define BAD_STRUCTURE -8
-
 static struct nameToType
 {
   enum MQTTPropertyCodes name;
@@ -167,7 +164,7 @@ int MQTTProperties_add(MQTTProperties* props, const MQTTProperty* prop)
   }
   if (!MQTTProperty_lengthsValid(prop, type))
   {
-    rc = BAD_STRUCTURE;
+    rc = MQTT_PROPERTY_VALUE_TOO_LONG;
     goto exit;
   }
   if (props->array == NULL)

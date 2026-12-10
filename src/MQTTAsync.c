@@ -365,7 +365,7 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 
 	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
 	{
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 		goto exit;
 	}
 
@@ -745,7 +745,7 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	}
 	if (MQTTAsync_connectFieldsTooLong(options, MQTTVersion))
 	{
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 		goto exit;
 	}
 	if (MQTTVersion >= MQTTVERSION_5 && options->struct_version < 6)
@@ -1101,7 +1101,7 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 		}
 		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
 		{
-			rc = MQTTASYNC_BAD_STRUCTURE;
+			rc = MQTTASYNC_FIELD_TOO_LONG;
 			break;
 		}
 		if (qos[i] < 0 || qos[i] > 2)
@@ -1112,7 +1112,7 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 	}
 	if (rc == MQTTASYNC_SUCCESS && response && response->struct_version >= 1 &&
 			m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(&response->properties))
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 	if (rc != MQTTASYNC_SUCCESS)
 		; /* don't overwrite a previous error code */
 	else if ((msgid = MQTTAsync_assignMsgId(m)) == 0)
@@ -1280,13 +1280,13 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 		}
 		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
 		{
-			rc = MQTTASYNC_BAD_STRUCTURE;
+			rc = MQTTASYNC_FIELD_TOO_LONG;
 			break;
 		}
 	}
 	if (rc == MQTTASYNC_SUCCESS && response && response->struct_version >= 1 &&
 			m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(&response->properties))
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 	if (rc != MQTTASYNC_SUCCESS)
 		; /* don't overwrite a previous error code */
 	else if ((msgid = MQTTAsync_assignMsgId(m)) == 0)
@@ -1388,9 +1388,9 @@ static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int pa
 	if (!UTF8_validateString(destinationName))
 		rc = MQTTASYNC_BAD_UTF8_STRING;
 	else if (strlen(destinationName) > MQTT_MAX_FIELD_LENGTH)
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 	else if (qos < 0 || qos > 2)
 		rc = MQTTASYNC_BAD_QOS;
 	else if (payloadlen < 0)
@@ -1530,7 +1530,7 @@ int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* op
 	if (options != NULL && (strncmp(options->struct_id, "MQTD", 4) != 0 || options->struct_version < 0 || options->struct_version > 1))
 		rc = MQTTASYNC_BAD_STRUCTURE;
 	else if (options != NULL && options->struct_version >= 1 && !MQTTProperties_lengthsValid(&options->properties))
-		rc = MQTTASYNC_BAD_STRUCTURE;
+		rc = MQTTASYNC_FIELD_TOO_LONG;
 	else
 		rc = MQTTAsync_disconnect1(handle, options, 0);
 	MQTTAsync_unlockIfLocked(locked);
@@ -2049,6 +2049,8 @@ const char* MQTTAsync_strerror(int code)
       return "Connect or disconnect command ignored";
     case MQTTASYNC_MAX_BUFFERED:
       return "maxBufferedMessages in the connect options must be >= 0";
+    case MQTTASYNC_FIELD_TOO_LONG:
+      return "A field is longer than 65535 bytes";
   }
 
   chars = snprintf(buf, sizeof(buf), "Unknown error code %d", code);
