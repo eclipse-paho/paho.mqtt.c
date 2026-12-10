@@ -4078,3 +4078,26 @@ foreach(SUFFIX -static "")
 		endforeach()
 	endif()
 endforeach()
+
+# MQTTClient_connect of a client which is still connected, with TCP and, with SSL, with TLS
+foreach(SUFFIX -static "")
+	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+		add_executable(test_sync_connect_twice${SUFFIX} test_sync_connect_twice.c)
+		if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
+			target_link_libraries(test_sync_connect_twice${SUFFIX} paho-mqtt3cs${SUFFIX} ${LIBS_SYSTEM})
+		else()
+			target_link_libraries(test_sync_connect_twice${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+		endif()
+
+		add_test(
+			NAME test_sync_connect_twice-1-tcp${SUFFIX}
+			COMMAND "test_sync_connect_twice${SUFFIX}" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+		)
+		if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
+			add_test(
+				NAME test_sync_connect_twice-2-tls${SUFFIX}
+				COMMAND "test_sync_connect_twice${SUFFIX}" "--test_no" "2" "--hostname" ${MQTT_SSL_HOSTNAME} "--server_key" "${CERTDIR}/test-root-ca.crt"
+			)
+		endif()
+	endif()
+endforeach()
