@@ -25,6 +25,7 @@
  *    Ian Craggs - fix for bug #480363, issue 13
  *    Ian Craggs - SNI support
  *    Ian Craggs - fix for issues #155, #160
+ *    Ian Craggs - allocate the ex-data index once, and for SSL_CTX objects - issue #1729
  *    Ian Craggs - report a failed SSL_CTX_new() as a failure, from the report in PR #1726
  *    Ian Craggs - fail a read when no buffer can be allocated for it
  *******************************************************************************/
@@ -84,8 +85,8 @@ static int handle_openssl_init = 1;
 static ssl_mutex_type* sslLocks = NULL;
 static ssl_mutex_type sslCoreMutex;
 
-/* Used to store MQTTClient_SSLOptions for TLS-PSK callback */
-static int tls_ex_index_ssl_opts;
+/* Used to store MQTTClient_SSLOptions for TLS-PSK callback. -1 until it is allocated */
+static int tls_ex_index_ssl_opts = -1;
 
 #if defined(_WIN32)
 #define iov_len len
@@ -505,7 +506,10 @@ int SSLSocket_initialize(void)
 
 	SSL_create_mutex(&sslCoreMutex);
 
-	tls_ex_index_ssl_opts = SSL_get_ex_new_index(0, "paho ssl options", NULL, NULL, NULL);
+	/* OpenSSL has no way to free an index before the process ends, and the library is initialized
+	 * again after the last client is destroyed, so allocate one the first time only */
+	if (tls_ex_index_ssl_opts == -1)
+		tls_ex_index_ssl_opts = SSL_CTX_get_ex_new_index(0, "paho ssl options", NULL, NULL, NULL);
 
 exit:
 	FUNC_EXIT_RC(rc);

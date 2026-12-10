@@ -4161,3 +4161,24 @@ foreach(SUFFIX -static "")
 		endforeach()
 	endif()
 endforeach()
+
+# Issue 1729: the OpenSSL ex-data index is allocated once only. No broker is needed.
+if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
+	foreach(SUFFIX -static "")
+		if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+			add_executable(test_issue1729${SUFFIX} test_issue1729.c)
+			target_link_libraries(test_issue1729${SUFFIX} paho-mqtt3as${SUFFIX} ${LIBS_SYSTEM})
+			add_executable(test_issue1729_sync${SUFFIX} test_issue1729.c)
+			target_link_libraries(test_issue1729_sync${SUFFIX} paho-mqtt3cs${SUFFIX} ${LIBS_SYSTEM})
+			target_compile_definitions(test_issue1729_sync${SUFFIX} PRIVATE TEST_SYNC)
+
+			foreach(API "" _sync)
+				add_test(
+					NAME test_issue1729${API}${SUFFIX}
+					COMMAND "test_issue1729${API}${SUFFIX}"
+				)
+				set_tests_properties(test_issue1729${API}${SUFFIX} PROPERTIES TIMEOUT 60)
+			endforeach()
+		endif()
+	endforeach()
+endif()
