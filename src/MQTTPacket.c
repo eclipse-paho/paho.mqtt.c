@@ -26,6 +26,7 @@
  *    Ian Craggs - fix overflow in readInt4 and topic leaks in MQTTPacket_publish, found by fuzzing
  *    Ian Craggs - an MQTT 5 AUTH packet has no packet identifier
  *    Ian Craggs - don't send a topic or property longer than 65535 bytes - issue #1746
+ *    Ian Craggs - keep the received websocket frames of each connection apart
  *******************************************************************************/
 
 /**
@@ -124,7 +125,7 @@ void* MQTTPacket_Factory(int MQTTVersion, networkHandles* net, int* error)
 	FUNC_ENTRY;
 	*error = SOCKET_ERROR;  /* indicate whether an error occurred, or not */
 
-	const size_t headerWsFramePos = WebSocket_framePos();
+	const size_t headerWsFramePos = WebSocket_framePos(net);
 
 	/* read the packet data from the socket */
 	*error = WebSocket_getch(net, &header.byte);
@@ -186,7 +187,7 @@ void* MQTTPacket_Factory(int MQTTVersion, networkHandles* net, int* error)
 		net->lastReceived = MQTTTime_now();
 exit:
 	if (*error == TCPSOCKET_INTERRUPTED)
-		WebSocket_framePosSeekTo(headerWsFramePos);
+		WebSocket_framePosSeekTo(net, headerWsFramePos);
 
 	FUNC_EXIT_RC(*error);
 	return pack;

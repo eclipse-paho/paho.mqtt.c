@@ -3563,6 +3563,16 @@ if(NOT WIN32 AND PAHO_WITH_SSL)
 			NAME test_websocket_frames-2-64-bit-payload-length-static
 			COMMAND "test_websocket_frames-static" "--test_no" "2"
 		)
+
+		add_test(
+			NAME test_websocket_frames-3-length-2-64-minus-1-static
+			COMMAND "test_websocket_frames-static" "--test_no" "3"
+		)
+
+		add_test(
+			NAME test_websocket_frames-4-length-over-limit-static
+			COMMAND "test_websocket_frames-static" "--test_no" "4"
+		)
 	endif()
 	if(PAHO_BUILD_SHARED)
 		add_executable(test_websocket_frames test_websocket_frames.c)
@@ -3576,6 +3586,79 @@ if(NOT WIN32 AND PAHO_WITH_SSL)
 		add_test(
 			NAME test_websocket_frames-2-64-bit-payload-length
 			COMMAND "test_websocket_frames" "--test_no" "2"
+		)
+
+		add_test(
+			NAME test_websocket_frames-3-length-2-64-minus-1
+			COMMAND "test_websocket_frames" "--test_no" "3"
+		)
+
+		add_test(
+			NAME test_websocket_frames-4-length-over-limit
+			COMMAND "test_websocket_frames" "--test_no" "4"
+		)
+	endif()
+endif()
+
+# WebSocket control frames between the frames of a packet, and the WebSocket data of two
+# connections kept apart: as test_websocket_frames, POSIX sockets and threads, and OpenSSL
+if(NOT WIN32 AND PAHO_WITH_SSL)
+	if(PAHO_BUILD_STATIC)
+		add_executable(test_websocket_control_frames-static test_websocket_control_frames.c)
+		target_link_libraries(test_websocket_control_frames-static paho-mqtt3cs-static ${LIBS_SYSTEM})
+
+		add_test(
+			NAME test_websocket_control_frames-1-ping-static
+			COMMAND "test_websocket_control_frames-static" "--test_no" "1"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-2-pong-static
+			COMMAND "test_websocket_control_frames-static" "--test_no" "2"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-3-close-static
+			COMMAND "test_websocket_control_frames-static" "--test_no" "3"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-4-ping-between-fragments-static
+			COMMAND "test_websocket_control_frames-static" "--test_no" "4"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-5-two-connections-static
+			COMMAND "test_websocket_control_frames-static" "--test_no" "5"
+		)
+	endif()
+	if(PAHO_BUILD_SHARED)
+		add_executable(test_websocket_control_frames test_websocket_control_frames.c)
+		target_link_libraries(test_websocket_control_frames paho-mqtt3cs ${LIBS_SYSTEM})
+
+		add_test(
+			NAME test_websocket_control_frames-1-ping
+			COMMAND "test_websocket_control_frames" "--test_no" "1"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-2-pong
+			COMMAND "test_websocket_control_frames" "--test_no" "2"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-3-close
+			COMMAND "test_websocket_control_frames" "--test_no" "3"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-4-ping-between-fragments
+			COMMAND "test_websocket_control_frames" "--test_no" "4"
+		)
+
+		add_test(
+			NAME test_websocket_control_frames-5-two-connections
+			COMMAND "test_websocket_control_frames" "--test_no" "5"
 		)
 	endif()
 endif()

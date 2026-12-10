@@ -20,6 +20,7 @@
  * Contributors:
  *    Roman Ondráček - initial implementation
  *    Ian Craggs - define snprintf for Visual Studio 2013
+ *    Ian Craggs - tests for frames which are too long
  *******************************************************************************/
 
 /**
@@ -36,6 +37,10 @@
  * PUBLISH in a frame with an extended payload length. So no broker is needed.
  * Test 1: a 16 bit payload length
  * Test 2: a 64 bit payload length
+ * Test 3: a frame with a 64 bit length of 2^64 - 1 fails the connection, and a connection made
+ *         after it works
+ * Test 4: a frame one byte longer than the largest MQTT packet fails the connection, and a
+ *         connection made after it works
  * The test uses POSIX sockets and threads, so it isn't built on Windows, and
  * OpenSSL for the handshake, so it's only built with PAHO_WITH_SSL.
  */
@@ -67,7 +72,8 @@
 void usage(void)
 {
 	printf("Options:\n");
-	printf("  --test_no <n>  1: 16 bit payload length; 2: 64 bit payload length (default all)\n");
+	printf("  --test_no <n>  1: 16 bit payload length; 2: 64 bit payload length;\n");
+	printf("                 3: length 2^64 - 1; 4: length over the limit (default all)\n");
 	printf("  --verbose\n");
 	exit(EXIT_FAILURE);
 }
@@ -163,6 +169,8 @@ struct server
 	int listen_fd;
 	int port;
 	size_t payload_len; /* the length of the payload of the PUBLISH */
+	const unsigned char* raw; /* if set, data to send instead of the PUBLISH */
+	size_t raw_len; /* the length of raw */
 	const char* error; /* set if the server failed */
 	pthread_t thread;
 };
@@ -374,7 +382,15 @@ static void* server_thread(void* arg)
 	if ((s->error = handshake(fd)) == NULL &&
 			(s->error = read_frame(fd)) == NULL && /* CONNECT */
 			(s->error = send_frame(fd, connack, sizeof(connack))) == NULL)
-		s->error = send_publish(fd, s->payload_len);
+	{
+		if (s->raw)
+		{
+			if (send_fully(fd, s->raw, s->raw_len) != 0)
+				s->error = "failed to send";
+		}
+		else
+			s->error = send_publish(fd, s->payload_len);
+	}
 
 	/* wait for the client to disconnect */
 	while (s->error == NULL && recv(fd, buf, sizeof(buf), 0) > 0)
@@ -383,7 +399,7 @@ static void* server_thread(void* arg)
 	return NULL;
 }
 
-static int start_server(struct server* s, size_t payload_len)
+static int start_server(struct server* s, size_t payload_len, const unsigned char* raw, size_t raw_len)
 {
 	struct sockaddr_in addr;
 	socklen_t addr_len = sizeof(addr);
@@ -391,6 +407,8 @@ static int start_server(struct server* s, size_t payload_len)
 
 	memset(s, '\0', sizeof(*s));
 	s->payload_len = payload_len;
+	s->raw = raw;
+	s->raw_len = raw_len;
 	if ((s->listen_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0)
 		return -1;
 	setsockopt(s->listen_fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
@@ -431,7 +449,7 @@ static int run_test(const char* testname, size_t payload_len)
 	MyLog(LOGA_INFO, "Starting %s", testname);
 	tests = failures = 0;
 
-	rc = start_server(&server, payload_len);
+	rc = start_server(&server, payload_len, NULL, 0);
 	assert("server started", rc == 0, "rc was %d\n", rc);
 	if (rc != 0)
 		goto exit;
@@ -494,10 +512,100 @@ int test2(struct Options options)
 }
 
 
+/*
+ * Tests 3 and 4: the server sends a frame which is too long after the CONNACK.  The client
+ * must close the connection without reading the frame, and a connection made after it, which
+ * uses the same socket buffers, must still work.
+ */
+static int run_too_long_test(const char* testname, const unsigned char* header, size_t header_len)
+{
+	MQTTClient_connectOptions opts = MQTTClient_connectOptions_initializer;
+	MQTTClient_message* msg = NULL;
+	MQTTClient c = NULL;
+	struct server server;
+	unsigned char* raw = NULL;
+	size_t raw_len = header_len + 4096;
+	char uri[64];
+	char* topicName = NULL;
+	int topicLen = 0;
+	int rc;
+
+	MyLog(LOGA_INFO, "Starting %s", testname);
+	tests = failures = 0;
+
+	/* the frame header, and some data, which would be written past a buffer which is too small */
+	raw = malloc(raw_len);
+	assert("allocated the frame", raw != NULL, "raw was %p\n", (void*)raw);
+	if (raw == NULL)
+		goto exit;
+	memcpy(raw, header, header_len);
+	memset(raw + header_len, 'A', raw_len - header_len);
+
+	rc = start_server(&server, 0, raw, raw_len);
+	assert("server started", rc == 0, "rc was %d\n", rc);
+	if (rc != 0)
+		goto exit;
+	snprintf(uri, sizeof(uri), "ws://127.0.0.1:%d", server.port);
+
+	rc = MQTTClient_create(&c, uri, "websocket frames", MQTTCLIENT_PERSISTENCE_NONE, NULL);
+	assert("good rc from create", rc == MQTTCLIENT_SUCCESS, "rc was %d\n", rc);
+	if (rc != MQTTCLIENT_SUCCESS)
+		goto stop;
+
+	opts.keepAliveInterval = 20;
+	opts.cleansession = 1;
+	opts.connectTimeout = 10;
+	opts.MQTTVersion = MQTTVERSION_3_1_1;
+	rc = MQTTClient_connect(c, &opts);
+	assert("good rc from connect", rc == MQTTCLIENT_SUCCESS, "rc was %d\n", rc);
+	if (rc != MQTTCLIENT_SUCCESS)
+		goto destroy;
+
+	rc = MQTTClient_receive(c, &topicName, &topicLen, &msg, 10000L);
+	assert("no message received", msg == NULL, "rc was %d, message %p\n", rc, (void*)msg);
+	assert("connection closed", MQTTClient_isConnected(c) == 0, "rc was %d\n", rc);
+	if (msg)
+	{
+		MQTTClient_freeMessage(&msg);
+		MQTTClient_free(topicName);
+	}
+	MQTTClient_disconnect(c, 0);
+
+destroy:
+	MQTTClient_destroy(&c);
+stop:
+	stop_server(&server);
+	assert("server succeeded", server.error == NULL, "server error: %s\n", server.error);
+exit:
+	free(raw);
+	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",
+			(failures == 0) ? "passed" : "failed", testname, tests, failures);
+	if (failures == 0) /* the next connection, which reads through the same socket buffers, works */
+		return run_test("connection after a frame which is too long", 300);
+	return failures;
+}
+
+int test3(struct Options options)
+{
+	/* a 64 bit length of 2^64 - 1, which RFC 6455 doesn't allow: the most significant bit is set */
+	static const unsigned char header[] = {0x82, 127, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+	return run_too_long_test("test_websocket_frames-3 - length 2^64 - 1", header, sizeof(header));
+}
+
+int test4(struct Options options)
+{
+	/* 268,435,461 bytes: one more than the largest MQTT packet */
+	static const unsigned char header[] = {0x82, 127, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x05};
+
+	return run_too_long_test("test_websocket_frames-4 - length over the limit", header, sizeof(header));
+}
+
+
 int main(int argc, char** argv)
 {
 	int rc = 0;
-	int (*test_funcs[])(struct Options) = {NULL, test1, test2};
+	int (*test_funcs[])(struct Options) = {NULL, test1, test2, test3, test4};
 	int i;
 
 	getopts(argc, argv);

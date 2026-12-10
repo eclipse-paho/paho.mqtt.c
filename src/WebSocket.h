@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2018, 2022 Wind River Systems, Inc. and others. All Rights Reserved.
+ * Copyright (c) 2018, 2026 Wind River Systems, Inc. and others. All Rights Reserved.
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,9 +10,17 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Keith Holman - initial implementation and documentation
  *    Sven Gambel - move WebSocket proxy support to generic proxy support
+ *    Ian Craggs - keep the received websocket frames of each connection apart
  *******************************************************************************/
 
 #if !defined(WEBSOCKET_H)
@@ -60,8 +68,11 @@ int WebSocket_connect(networkHandles *net, int ssl, const char *uri);
 /* obtain data from network socket */
 int WebSocket_getch(networkHandles *net, char* c);
 char *WebSocket_getdata(networkHandles *net, size_t bytes, size_t* actual_len);
-size_t WebSocket_framePos();
-void WebSocket_framePosSeekTo(size_t);
+size_t WebSocket_framePos(networkHandles *net);
+void WebSocket_framePosSeekTo(networkHandles *net, size_t pos);
+
+/* frees the websocket data received on a connection, and not yet processed */
+void WebSocket_freeState(networkHandles *net);
 
 /* send data out, in websocket format only if required */
 int WebSocket_putdatas(networkHandles* net, char** buf0, size_t* buf0len, PacketBuffers* bufs);

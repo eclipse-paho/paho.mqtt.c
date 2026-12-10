@@ -21,6 +21,8 @@
  *.  Ian Craggs - initial implementation and documentation
  *    Ian Craggs - tests for received acks, including MQTT 5 AUTH
  *    Ian Craggs - tests for fields longer than a 2-byte length allows - issue #1746
+ *    Ian Craggs - free the websocket data of the connection in the WebSocket_upgrade test
+ *    Ian Craggs - tests for allocations which overflow, and socket buffers which can't be allocated
  *******************************************************************************/
 
 /**
@@ -758,6 +760,8 @@ static int run_ws_upgrade(size_t chunk)
 	}
 
 	pthread_join(writer, NULL);
+	/* the websocket data of the connection, which WebSocket_close frees in the library */
+	WebSocket_freeState(&net);
 	WebSocket_terminate();
 	if (net.websocket_key)
 		free(net.websocket_key);
@@ -1141,6 +1145,80 @@ static void count_trace_entry(enum LOG_LEVELS level, const char* message)
 }
 
 
+/* ---------------------------------------------------------------------- */
+/* Heap tracking and socket buffers: allocations which can't be made */
+/* ---------------------------------------------------------------------- */
+
+#if !defined(HIGH_PERFORMANCE)
+/* a size which overflows when the heap tracking rounds it up and adds its eyecatchers */
+#define OVERFLOWING_SIZE (SIZE_MAX - 4)
+
+static void test_heap_overflow(void)
+{
+	char* p = NULL;
+	char* q = NULL;
+
+	TEST_EXPECT("malloc of a size which overflows fails", malloc(OVERFLOWING_SIZE) == NULL);
+
+	if ((p = malloc(32)) != NULL)
+	{
+		memset(p, 'x', 32);
+		q = realloc(p, OVERFLOWING_SIZE);
+		TEST_EXPECT("realloc to a size which overflows fails", q == NULL);
+		TEST_EXPECT("realloc to a size which overflows keeps the block", Heap_findItem(p) != NULL && p[31] == 'x');
+		free(q ? q : p);
+	}
+
+	p = realloc(NULL, 40);
+	TEST_EXPECT("realloc of NULL allocates", p != NULL && Heap_findItem(p) != NULL);
+	if (p)
+	{
+		memset(p, 'y', 40);
+		free(p);
+	}
+}
+
+static void test_socketbuffer_nomem(void)
+{
+	const SOCKET s1 = 1001, s2 = 1002, s3 = 1003;
+	size_t len = 99;
+	char* buf = NULL;
+
+	SocketBuffer_initialize();
+
+	/* the default queue, which is shared by the sockets which have no data queued */
+	buf = SocketBuffer_getQueuedData(s1, OVERFLOWING_SIZE, &len);
+	TEST_EXPECT("a buffer which can't be allocated is NULL", buf == NULL && len == 0);
+	buf = SocketBuffer_getQueuedData(s2, 100, &len);
+	TEST_EXPECT("the next read of another socket gets a buffer", buf != NULL && len == 0);
+	if (buf)
+		memset(buf, 'a', 100); /* the buffer must have the length asked for */
+	SocketBuffer_complete(s2);
+
+	/* a queue of a socket with data queued */
+	if ((buf = SocketBuffer_getQueuedData(s3, 10, &len)) != NULL)
+	{
+		memset(buf, 'b', 5);
+		SocketBuffer_interrupted(s3, 5);
+		buf = SocketBuffer_getQueuedData(s3, OVERFLOWING_SIZE, &len);
+		TEST_EXPECT("a buffer with data queued which can't be allocated is NULL", buf == NULL && len == 0);
+		buf = SocketBuffer_getQueuedData(s3, 50, &len);
+		TEST_EXPECT("the next read of the socket gets a buffer", buf != NULL && len == 0);
+		if (buf)
+			memset(buf, 'c', 50);
+		SocketBuffer_complete(s3);
+	}
+	buf = SocketBuffer_getQueuedData(s1, 200, &len);
+	TEST_EXPECT("a read of the first socket gets a buffer", buf != NULL && len == 0);
+	if (buf)
+		memset(buf, 'd', 200);
+	SocketBuffer_complete(s1);
+
+	SocketBuffer_terminate();
+}
+#endif /* !HIGH_PERFORMANCE */
+
+
 /* The trace queue is a ring buffer of trace_settings.max_trace_entries entries,
  * so the valid indexes are 0 to max_trace_entries - 1. An application can change
  * that setting at any time. Log_pretrace() then reallocates the queue, and it
@@ -1395,6 +1473,10 @@ int main(int argc, char** argv)
 	test_ack_packets();
 #if !defined(_WIN32)
 	test_websocket_upgrade_fragmented();
+#endif
+#if !defined(HIGH_PERFORMANCE)
+	test_heap_overflow();
+	test_socketbuffer_nomem();
 #endif
 	test_log_trace_queue_shrink();
 #if !defined(_WIN32)

@@ -25,6 +25,7 @@
  *    Ian Craggs - turn off DUP flag for PUBREL - MQTT 3.1.1
  *    Ian Craggs - ensure that acks are not sent if write is outstanding on socket
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - free the received websocket frames of a client when it is freed
  *******************************************************************************/
 
 /**
@@ -47,6 +48,7 @@
 #include "Socket.h"
 #include "SocketBuffer.h"
 #include "StackTrace.h"
+#include "WebSocket.h"
 #include "Heap.h"
 
 #if !defined(min)
@@ -1070,6 +1072,8 @@ void MQTTProtocol_freeClient(Clients* client)
 	MQTTClientOptions_freeProxies(client);
 	if (client->net.http_proxy_auth)
 		free(client->net.http_proxy_auth);
+	/* a client destroyed while it is connected still has websocket data */
+	WebSocket_freeState(&client->net);
 #if defined(OPENSSL)
 	if (client->net.https_proxy_auth)
 		free(client->net.https_proxy_auth);
