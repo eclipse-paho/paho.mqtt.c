@@ -46,6 +46,7 @@
  *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, issue #1744
  *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
  *    Ian Craggs - free a server DISCONNECT, and other unused packets, without callbacks - security report #1328
+ *    Ian Craggs - don't free a message while messageArrived is using it - security report #1570
  *******************************************************************************/
 
 /**
@@ -328,6 +329,9 @@ typedef struct
 	MQTTPacket* pack;
 
 	unsigned long commandTimeout;
+
+	qEntry* delivering; /* the messageQueue entry being passed to messageArrived by MQTTClient_run */
+	int delivering_discarded; /* set if the queue was emptied during messageArrived: MQTTClient_run frees the entry */
 } MQTTClients;
 
 struct props_rc_parms
@@ -597,7 +601,13 @@ static void MQTTClient_terminate(void)
 
 static void MQTTClient_emptyMessageQueue(Clients* client)
 {
+	MQTTClients* m = (MQTTClients*)client->context;
+
 	FUNC_ENTRY;
+	/* the entry messageArrived is using is left for MQTTClient_run to free when it returns
+	 * (security report #1570) */
+	if (m && m->delivering && ListDetach(client->messageQueue, m->delivering))
+		m->delivering_discarded = 1;
 	/* empty message queue */
 	if (client->messageQueue->count > 0)
 	{
@@ -939,14 +949,30 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 
 				Log(TRACE_MIN, -1, "Calling messageArrived for client %s, queue depth %d",
 					m->c->clientID, m->c->messageQueue->count);
+				m->delivering = qe;
+				m->delivering_discarded = 0;
 				Paho_thread_unlock_mutex(mqttclient_mutex);
 				rc = (*(m->ma))(m->context, qe->topicName, topicLen, qe->msg);
 				Paho_thread_lock_mutex(mqttclient_mutex);
+				m->delivering = NULL;
 				/* if 0 (false) is returned by the callback then it failed, so we don't remove the message from
 				 * the queue, and it will be retried later.  If 1 is returned then the message data may have been freed,
 				 * so we must be careful how we use it.
 				 */
-				if (rc)
+				if (m->delivering_discarded)
+				{
+					/* the queue was emptied while messageArrived was running, for instance by a disconnect
+					 * of a clean session, so the entry is no longer in it */
+					m->delivering_discarded = 0;
+					if (rc == 0)
+					{
+						/* the application didn't take the message, and it isn't to be retried */
+						free(qe->topicName);
+						MQTTClient_freeMessage(&qe->msg);
+					}
+					free(qe);
+				}
+				else if (rc)
 				{
 					#if !defined(NO_PERSISTENCE)
 					if (m->c->persistence)
