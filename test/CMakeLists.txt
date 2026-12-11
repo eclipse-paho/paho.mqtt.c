@@ -3059,6 +3059,57 @@ if(PAHO_BUILD_SHARED)
 	)
 endif()
 
+# Security report 1568: the async client matched an ack to a command of the wrong type
+if(PAHO_BUILD_STATIC)
+	add_executable(test_async_wrong_ack-static test_async_wrong_ack.c)
+	target_link_libraries(test_async_wrong_ack-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_async_wrong_ack-1-publish-suback-static
+		COMMAND "test_async_wrong_ack-static" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_async_wrong_ack-2-subscribe-puback-static
+		COMMAND "test_async_wrong_ack-static" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_async_wrong_ack-3-unsubscribe-suback-static
+		COMMAND "test_async_wrong_ack-static" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_async_wrong_ack-4-subscribe-unsuback-static
+		COMMAND "test_async_wrong_ack-static" "--test_no" "4"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_async_wrong_ack test_async_wrong_ack.c)
+	target_link_libraries(test_async_wrong_ack paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_async_wrong_ack-1-publish-suback
+		COMMAND "test_async_wrong_ack" "--test_no" "1"
+	)
+
+	add_test(
+		NAME test_async_wrong_ack-2-subscribe-puback
+		COMMAND "test_async_wrong_ack" "--test_no" "2"
+	)
+
+	add_test(
+		NAME test_async_wrong_ack-3-unsubscribe-suback
+		COMMAND "test_async_wrong_ack" "--test_no" "3"
+	)
+
+	add_test(
+		NAME test_async_wrong_ack-4-subscribe-unsuback
+		COMMAND "test_async_wrong_ack" "--test_no" "4"
+	)
+endif()
+
 # Issue 1744: a SUBACK with the wrong number of return codes
 
 # A duplicate inbound QoS 2 PUBLISH, sent again before the PUBREL. The test uses
