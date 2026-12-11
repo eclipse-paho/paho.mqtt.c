@@ -45,6 +45,7 @@
  *    Sven Gambel - add generic proxy support
  *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, issue #1744
  *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
+ *    Ian Craggs - free a server DISCONNECT, and other unused packets, without callbacks - security report #1328
  *******************************************************************************/
 
 /**
@@ -361,6 +362,7 @@ static int MQTTClient_disconnect1(MQTTClient handle, int timeout, int internal, 
 	MQTTProperties*, int sendDisconnect);
 static int MQTTClient_disconnect_internal(MQTTClient handle, int timeout, int rc, int sendDisconnect);
 static void MQTTClient_retry(void);
+static void MQTTClient_freePacket(MQTTPacket* pack);
 static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int* rc);
 static MQTTPacket* MQTTClient_waitfor(MQTTClient handle, int packet_type, int* rc, int64_t timeout);
 /*static int pubCompare(void* a, void* b); */
@@ -894,13 +896,15 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 		/* find client corresponding to socket */
 		if (ListFindItem(handles, &sock, clientSockCompare) == NULL)
 		{
-			/* assert: should not happen */
+			/* the client's session may have been closed while the packet was being handled */
+			MQTTClient_freePacket(pack);
 			continue;
 		}
 		m = (MQTTClient)(handles->current->content);
 		if (m == NULL)
 		{
 			/* assert: should not happen */
+			MQTTClient_freePacket(pack);
 			continue;
 		}
 		if (rc == SOCKET_ERROR)
@@ -2635,6 +2639,43 @@ static void MQTTClient_retry(void)
 }
 
 
+/**
+ * Free a packet returned by MQTTClient_cycle that isn't going to be used.
+ * @param pack the packet to free, may be NULL
+ */
+static void MQTTClient_freePacket(MQTTPacket* pack)
+{
+	if (pack == NULL)
+		return;
+	switch (pack->header.bits.type)
+	{
+	case CONNACK:
+		MQTTPacket_freeConnack((Connack*)pack);
+		break;
+	case SUBACK:
+		MQTTPacket_freeSuback((Suback*)pack);
+		break;
+	case UNSUBACK:
+		MQTTPacket_freeUnsuback((Unsuback*)pack);
+		break;
+	case PUBLISH:
+		MQTTPacket_freePublish((Publish*)pack);
+		break;
+	case PUBACK:
+	case PUBREC:
+	case PUBREL:
+	case PUBCOMP:
+	case DISCONNECT:
+	case AUTH:
+		MQTTPacket_freeAck((Ack*)pack);
+		break;
+	default:
+		free(pack);
+		break;
+	}
+}
+
+
 static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int* rc)
 {
 	static Ack ack;
@@ -2728,6 +2769,22 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 				Log(LOG_ERROR, -1, "An unexpected packet type %u has been received", pack->header.bits.type);
 				MQTTPacket_freeAck((Ack*)pack);
 			}
+			else if (pack->header.bits.type == DISCONNECT && m && !(running && m->c->MQTTVersion >= MQTTVERSION_5))
+			{
+				/* MQTTClient_run handles an MQTT 5 DISCONNECT, calling the callbacks. Otherwise nothing
+				 * would free it (security report #1328), so close the session here, without sending
+				 * DISCONNECT back, as if the connection had been lost */
+				Log(TRACE_MIN, -1, "Server DISCONNECT received for client %s, reason code %d",
+						m->c->clientID, ((Ack*)pack)->rc);
+				MQTTPacket_freeAck((Ack*)pack);
+				MQTTProtocol_closeSession(m->c, SOCKET_ERROR, 0);
+				*rc = SOCKET_ERROR;
+			}
+			else if (pack->header.bits.type == PINGREQ)
+			{
+				Log(LOG_ERROR, -1, "An unexpected packet type %u has been received", pack->header.bits.type);
+				free(pack);
+			}
 			else
 				freed = 0;
 			if (freed)
@@ -2786,7 +2843,11 @@ static MQTTPacket* MQTTClient_waitfor(MQTTClient handle, int packet_type, int* r
 			if (sock == m->c->net.socket)
 			{
 				if (*rc == SOCKET_ERROR)
+				{
+					MQTTClient_freePacket(pack);
+					pack = NULL;
 					break;
+				}
 				if (pack && (pack->header.bits.type == packet_type))
 					break;
 				if (m->c->connect_state == TCP_IN_PROGRESS)
@@ -2841,11 +2902,10 @@ static MQTTPacket* MQTTClient_waitfor(MQTTClient handle, int packet_type, int* r
 					}
 				}
 			}
+			MQTTClient_freePacket(pack); /* not the packet being waited for, or for another client */
+			pack = NULL;
 			if (MQTTTime_elapsed(start) > (uint64_t)timeout)
-			{
-				pack = NULL;
 				break;
-			}
 		}
 	}
 
@@ -2887,7 +2947,8 @@ int MQTTClient_receive(MQTTClient handle, char** topicName, int* topicLen, MQTTC
 	do
 	{
 		SOCKET sock = 0;
-		MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc);
+		/* a packet this doesn't handle isn't for anyone else, as receive isn't used in multi-threaded mode */
+		MQTTClient_freePacket(MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc));
 
 		if (rc == SOCKET_ERROR)
 		{
@@ -2895,12 +2956,16 @@ int MQTTClient_receive(MQTTClient handle, char** topicName, int* topicLen, MQTTC
 			  (MQTTClient)(handles->current->content) == handle)
 				break; /* there was an error on the socket we are interested in */
 		}
+		if (m->c->connected == 0)
+			break; /* the session was closed, for instance by a server DISCONNECT */
 		elapsed = MQTTTime_elapsed(start);
 	}
 	while (elapsed < timeout && m->c->messageQueue->count == 0);
 
 	if (m->c->messageQueue->count > 0)
 		rc = MQTTClient_deliverMessage(rc, m, topicName, topicLen, message);
+	else if (m->c->connected == 0)
+		rc = MQTTCLIENT_DISCONNECTED;
 
 	if (rc == SOCKET_ERROR)
 		MQTTClient_disconnect_internal(handle, 0, rc, 0);
@@ -2929,7 +2994,8 @@ void MQTTClient_yield(void)
 	do
 	{
 		SOCKET sock = -1;
-		MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc);
+		/* a packet this doesn't handle isn't for anyone else, as yield isn't used in multi-threaded mode */
+		MQTTClient_freePacket(MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc));
 		Paho_thread_lock_mutex(mqttclient_mutex);
 		if (rc == SOCKET_ERROR && ListFindItem(handles, &sock, clientSockCompare))
 		{

@@ -3035,6 +3035,47 @@ if(PAHO_BUILD_SHARED)
 	)
 endif()
 
+# Security report 1328: the sync client, without callbacks, leaked a server DISCONNECT
+if(PAHO_BUILD_STATIC)
+	add_executable(test_sync_server_disconnect-static test_sync_server_disconnect.c)
+	target_link_libraries(test_sync_server_disconnect-static paho-mqtt3c-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_sync_server_disconnect-1-receive-static
+		COMMAND "test_sync_server_disconnect-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_sync_server_disconnect-2-yield-static
+		COMMAND "test_sync_server_disconnect-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_sync_server_disconnect-3-other-client-connecting-static
+		COMMAND "test_sync_server_disconnect-static" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_sync_server_disconnect test_sync_server_disconnect.c)
+	target_link_libraries(test_sync_server_disconnect paho-mqtt3c ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_sync_server_disconnect-1-receive
+		COMMAND "test_sync_server_disconnect" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_sync_server_disconnect-2-yield
+		COMMAND "test_sync_server_disconnect" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_sync_server_disconnect-3-other-client-connecting
+		COMMAND "test_sync_server_disconnect" "--test_no" "3" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
 # Issue 1744: a SUBACK with the wrong number of return codes
 if(PAHO_BUILD_STATIC)
 	add_executable(test_issue1744-static test_issue1744.c)
