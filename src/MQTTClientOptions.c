@@ -26,8 +26,10 @@
 #include <string.h>
 
 #include "MQTTClientOptions.h"
+#include "MQTTPacket.h"
 #include "MQTTProtocolClient.h"
 #include "StackTrace.h"
+#include "utf-8.h"
 
 #include "Heap.h" /* must always be the last header as malloc, free are redefined */
 
@@ -92,6 +94,40 @@ const char* MQTTClientOptions_parseURIScheme(const char* uri, MQTTClientOptions_
 		}
 	}
 	FUNC_EXIT;
+	return rc;
+}
+
+
+/**
+ * Check the server URI, client ID and persistence type given to create a client.
+ * @param serverURI the server URI
+ * @param clientId the client ID
+ * @param persistence_type the type of persistence
+ * @param transport set to the transport of the server URI
+ * @param address set to the server URI after its scheme
+ * @return MQTTCLIENT_SUCCESS, MQTTCLIENT_NULL_PARAMETER if there is no server URI or client ID,
+ * MQTTCLIENT_BAD_UTF8_STRING if the client ID isn't valid UTF-8, MQTTCLIENT_BAD_STRUCTURE if it is
+ * longer than 65535 bytes, MQTTCLIENT_PERSISTENCE_ERROR if it is empty with the default
+ * persistence, which names its store after it, or MQTTCLIENT_BAD_PROTOCOL if this build doesn't
+ * support the scheme of the server URI. MQTTAsync has the same values.
+ */
+int MQTTClientOptions_checkCreate(const char* serverURI, const char* clientId, int persistence_type,
+		MQTTClientOptions_transport* transport, const char** address)
+{
+	int rc = MQTTCLIENT_SUCCESS;
+
+	FUNC_ENTRY;
+	if (serverURI == NULL || clientId == NULL)
+		rc = MQTTCLIENT_NULL_PARAMETER;
+	else if (!UTF8_validateString(clientId))
+		rc = MQTTCLIENT_BAD_UTF8_STRING;
+	else if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (strlen(clientId) == 0 && persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
+		rc = MQTTCLIENT_PERSISTENCE_ERROR;
+	else if ((*address = MQTTClientOptions_parseURIScheme(serverURI, transport)) == NULL)
+		rc = MQTTCLIENT_BAD_PROTOCOL;
+	FUNC_EXIT_RC(rc);
 	return rc;
 }
 

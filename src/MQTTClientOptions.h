@@ -29,6 +29,8 @@ typedef struct
 } MQTTClientOptions_transport;
 
 const char* MQTTClientOptions_parseURIScheme(const char* uri, MQTTClientOptions_transport* transport);
+int MQTTClientOptions_checkCreate(const char* serverURI, const char* clientId, int persistence_type,
+		MQTTClientOptions_transport* transport, const char** address);
 int MQTTClientOptions_checkServerURIs(char* const* serverURIs, int count, int have_ssl);
 int MQTTClientOptions_copyALPN(const unsigned char* protos, unsigned int protos_len, unsigned char** copy);
 int MQTTClientOptions_copySSL(const MQTTClient_SSLOptions* src, MQTTClient_SSLOptions** dest);
