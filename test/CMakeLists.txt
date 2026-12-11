@@ -4328,3 +4328,21 @@ if(PAHO_WITH_SSL OR PAHO_WITH_LIBRESSL)
 		endif()
 	endforeach()
 endif()
+
+# Issue 1689: requests which couldn't complete after the connection was lost were kept with the session. No broker is needed.
+foreach(SUFFIX -static "")
+	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+		add_executable(test_issue1689${SUFFIX} test_issue1689.c)
+		target_link_libraries(test_issue1689${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+
+		set(TEST_NO 0)
+		foreach(TEST_NAME subscribe unsubscribe qos0-publish)
+			math(EXPR TEST_NO "${TEST_NO} + 1")
+			add_test(
+				NAME test_issue1689-${TEST_NO}-${TEST_NAME}${SUFFIX}
+				COMMAND "test_issue1689${SUFFIX}" "--test_no" "${TEST_NO}"
+			)
+			set_tests_properties(test_issue1689-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 120)
+		endforeach()
+	endif()
+endforeach()

@@ -31,6 +31,7 @@
  *    Ian Craggs - set a worker thread's state to STOPPED only after its OpenSSL cleanup - issue #1763
  *    Ian Craggs - match an ack to a command of the right type - security report #1568
  *    Ian Craggs - find the client for a continued write, and send queued acks, with mqttasync_mutex - security report #1307
+ *    Ian Craggs - fail the requests which can't complete when the connection is closed - issue #1689
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -79,6 +80,7 @@ static int MQTTAsync_completeConnection(MQTTAsyncs* m, Connack* connack);
 static void MQTTAsync_stop(void);
 static void MQTTAsync_closeOnly(Clients* client, enum MQTTReasonCodes reasonCode, MQTTProperties* props, int sendDisconnect);
 static int clientStructCompare(void* a, void* b);
+static void MQTTAsync_failLostRequests(MQTTAsyncs* m);
 static int MQTTAsync_cleanSession(Clients* client);
 static int MQTTAsync_deliverMessage(MQTTAsyncs* m, char* topicName, size_t topicLen, MQTTAsync_message* mm);
 static int MQTTAsync_disconnect_internal(MQTTAsync handle, int timeout);
@@ -2169,6 +2171,80 @@ void MQTTAsync_emptyMessageQueue(Clients* client)
 }
 
 
+/**
+ * Call the failure callback of a command which can't be completed
+ * @param m the client
+ * @param command the command
+ */
+static void MQTTAsync_callIncomplete(MQTTAsyncs* m, MQTTAsync_queuedCommand* command)
+{
+	FUNC_ENTRY;
+	if (command->command.onFailure)
+	{
+		MQTTAsync_failureData data;
+
+		data.token = command->command.token;
+		data.code = MQTTASYNC_OPERATION_INCOMPLETE; /* interrupted return code */
+		data.message = NULL;
+
+		Log(TRACE_MIN, -1, "Calling %s failure for client %s",
+				MQTTPacket_name(command->command.type), m->c->clientID);
+		(*(command->command.onFailure))(command->command.context, &data);
+	}
+	else if (command->command.onFailure5)
+	{
+		MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
+
+		data.token = command->command.token;
+		data.code = MQTTASYNC_OPERATION_INCOMPLETE; /* interrupted return code */
+		data.message = NULL;
+
+		Log(TRACE_MIN, -1, "Calling %s failure for client %s",
+				MQTTPacket_name(command->command.type), m->c->clientID);
+		(*(command->command.onFailure5))(command->command.context, &data);
+	}
+	FUNC_EXIT;
+}
+
+
+/**
+ * Fail and free the requests in progress which can't complete now that the connection is closed:
+ * subscribes and unsubscribes, and QoS 0 publishes partly written. Unlike QoS 1 and 2 publishes,
+ * they aren't part of the session and aren't sent again on the next connection, so left in the
+ * list of responses they would stay there until the session is cleaned, with their message ids
+ * in use and their callbacks not called - issue #1689.
+ * @param m the client, whose connection has been closed
+ */
+static void MQTTAsync_failLostRequests(MQTTAsyncs* m)
+{
+	ListElement* current = NULL;
+
+	FUNC_ENTRY;
+	if (m == NULL || m->responses == NULL)
+		goto exit;
+	current = m->responses->first;
+	while (current)
+	{
+		MQTTAsync_queuedCommand* command = (MQTTAsync_queuedCommand*)(current->content);
+
+		if (command->command.type == SUBSCRIBE || command->command.type == UNSUBSCRIBE ||
+			(command->command.type == PUBLISH && command->command.details.pub.qos == 0))
+		{
+			ListDetach(m->responses, command);
+			if (m->pending_write == &command->command)
+				m->pending_write = NULL;
+			MQTTAsync_callIncomplete(m, command);
+			MQTTAsync_freeCommand(command);
+			current = m->responses->first; /* start again, in case the callback changed the list */
+		}
+		else
+			current = current->next;
+	}
+exit:
+	FUNC_EXIT;
+}
+
+
 void MQTTAsync_freeResponses(MQTTAsyncs* m)
 {
 	int count = 0;
@@ -2182,31 +2258,7 @@ void MQTTAsync_freeResponses(MQTTAsyncs* m)
 		{
 			MQTTAsync_queuedCommand* command = (MQTTAsync_queuedCommand*)(cur_response->content);
 
-			if (command->command.onFailure)
-			{
-				MQTTAsync_failureData data;
-
-				data.token = command->command.token;
-				data.code = MQTTASYNC_OPERATION_INCOMPLETE; /* interrupted return code */
-				data.message = NULL;
-
-				Log(TRACE_MIN, -1, "Calling %s failure for client %s",
-						MQTTPacket_name(command->command.type), m->c->clientID);
-				(*(command->command.onFailure))(command->command.context, &data);
-			}
-			else if (command->command.onFailure5)
-			{
-				MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
-
-				data.token = command->command.token;
-				data.code = MQTTASYNC_OPERATION_INCOMPLETE; /* interrupted return code */
-				data.message = NULL;
-
-				Log(TRACE_MIN, -1, "Calling %s failure for client %s",
-						MQTTPacket_name(command->command.type), m->c->clientID);
-				(*(command->command.onFailure5))(command->command.context, &data);
-			}
-
+			MQTTAsync_callIncomplete(m, command);
 			MQTTAsync_freeCommand1(command);
 			count++;
 		}
@@ -2785,6 +2837,7 @@ static void MQTTAsync_closeOnly(Clients* client, enum MQTTReasonCodes reasonCode
 	}
 	client->connected = 0;
 	client->connect_state = NOT_IN_PROGRESS;
+	MQTTAsync_failLostRequests((MQTTAsyncs*)(client->context));
 	FUNC_EXIT;
 }
 
