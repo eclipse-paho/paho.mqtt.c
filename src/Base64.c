@@ -10,8 +10,16 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Keith Holman - initial implementation and documentation
+ *    Ian Craggs - don't read outside the decode table for bytes over 127 - issue #1772
  *******************************************************************************/
 
 #include "Base64.h"
@@ -134,7 +142,7 @@ b64_size_t Base64_decode( b64_data_t *out, b64_size_t out_len, const char *in, b
 		int i;
 		unsigned char c[4];
 		for ( i = 0; i < 4; ++i, ++in )
-			c[i] = BASE64_DECODE_TABLE[(int)(*in)];
+			c[i] = BASE64_DECODE_TABLE[(unsigned char)*in]; /* char may be signed */
 		in_len -= 4u;
 
 		/* first byte */
