@@ -48,6 +48,7 @@
  *    Ian Craggs - don't copy an empty payload, and reject a bad payload or length - issue #1766
  *    Ian Craggs - API calls from callbacks don't lock the mutex again, and no requests while destroying - issues #1750, #1751
  *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
+ *    Ian Craggs - send queued acks from MQTTAsync_writeComplete, with mqttasync_mutex - security report #1307
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -403,8 +404,7 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		bstate->clients = ListInitialize();
 		Socket_outInitialize();
 		Socket_setWriteContinueCallback(MQTTAsync_writeContinue);
-		Socket_setWriteCompleteCallback(MQTTAsync_writeComplete);
-		Socket_setWriteAvailableCallback(MQTTProtocol_writeAvailable);
+		Socket_setWriteCompleteCallback(MQTTAsync_writeComplete); /* which calls MQTTProtocol_writeAvailable */
 		MQTTAsync_handles = ListInitialize();
 		MQTTAsync_commands = ListInitialize();
 #if defined(OPENSSL)

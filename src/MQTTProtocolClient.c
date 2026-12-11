@@ -26,6 +26,8 @@
  *    Ian Craggs - ensure that acks are not sent if write is outstanding on socket
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - free the received websocket frames of a client when it is freed
+ *    Ian Craggs - writeAvailable is called with the client library's mutex, and checks the client exists
+ *                 - security report #1307
  *******************************************************************************/
 
 /**
@@ -1120,7 +1122,8 @@ void MQTTProtocol_freeMessageList(List* msgList)
 
 
 /**
- * Callback that is invoked when the socket is available for writing.
+ * Called by the client library's write complete callback, with the client library's
+ * mutex locked, when the socket is available for writing.
  * This is the last attempt made to acknowledge a message. Failures that
  * occur here are ignored.
  * @param socket the socket that is available for writing
@@ -1133,7 +1136,9 @@ void MQTTProtocol_writeAvailable(SOCKET socket)
 
 	FUNC_ENTRY;
 
-	client = (Clients*)(ListFindItem(bstate->clients, &socket, clientSocketCompare)->content);
+	if ((current = ListFindItem(bstate->clients, &socket, clientSocketCompare)) == NULL)
+		goto exit; /* the client has gone */
+	client = (Clients*)(current->content);
 
 	current = NULL;
 	while (ListNextElement(client->outboundQueue, &current) && rc == 0)
@@ -1163,6 +1168,7 @@ void MQTTProtocol_writeAvailable(SOCKET socket)
 	}
 
 	ListEmpty(client->outboundQueue);
+exit:
 	FUNC_EXIT_RC(rc);
 }
 
