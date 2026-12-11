@@ -30,6 +30,7 @@
  *    Ian Craggs - call the failure callback of a publish dropped from a full buffer without holding mqttcommand_mutex
  *    Ian Craggs - set a worker thread's state to STOPPED only after its OpenSSL cleanup - issue #1763
  *    Ian Craggs - match an ack to a command of the right type - security report #1568
+ *    Ian Craggs - find the client for a continued write, and send queued acks, with mqttasync_mutex - security report #1307
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -1259,12 +1260,16 @@ void MQTTAsync_writeContinue(SOCKET socket)
 {
 	ListElement* found = NULL;
 
-	if ((found = ListFindItem(MQTTAsync_handles, &socket, clientSockCompare)) != NULL)
+	/* called from Socket_getReadySocket, so without mqttasync_mutex: MQTTAsync_destroy could be
+	 * freeing the client meanwhile (security report #1307) */
+	MQTTAsync_lock_mutex(mqttasync_mutex);
+	if (MQTTAsync_handles && (found = ListFindItem(MQTTAsync_handles, &socket, clientSockCompare)) != NULL)
 	{
 		MQTTAsyncs* m = (MQTTAsyncs*)(found->content);
 
 		m->c->net.lastSent = MQTTTime_now();
 	}
+	MQTTAsync_unlock_mutex(mqttasync_mutex);
 }
 
 
@@ -1276,6 +1281,8 @@ void MQTTAsync_writeComplete(SOCKET socket, int rc)
 
 	/* a partial write is now complete for a socket - this will be on a publish*/
 	MQTTAsync_lock_mutex(mqttasync_mutex);
+	if (rc > 0) /* the write is complete, so send any acks queued meanwhile (security report #1307) */
+		MQTTProtocol_writeAvailable(socket);
 	MQTTProtocol_checkPendingWrites();
 
 	/* find the client using this socket */

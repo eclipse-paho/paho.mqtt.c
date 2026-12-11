@@ -47,6 +47,8 @@
  *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
  *    Ian Craggs - free a server DISCONNECT, and other unused packets, without callbacks - security report #1328
  *    Ian Craggs - don't free a message while messageArrived is using it - security report #1570
+ *    Ian Craggs - find the client for a continued or completed write, and send queued acks, with mqttclient_mutex
+ *                 - security report #1307
  *******************************************************************************/
 
 /**
@@ -478,8 +480,7 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		bstate->clients = ListInitialize();
 		Socket_outInitialize();
 		Socket_setWriteCompleteCallback(MQTTClient_writeComplete);
-		Socket_setWriteContinueCallback(MQTTClient_writeContinue);
-		Socket_setWriteAvailableCallback(MQTTProtocol_writeAvailable);
+		Socket_setWriteContinueCallback(MQTTClient_writeContinue); /* writeComplete calls MQTTProtocol_writeAvailable */
 		handles = ListInitialize();
 #if defined(OPENSSL)
 		SSLSocket_initialize();
@@ -3291,15 +3292,21 @@ static void MQTTClient_writeComplete(SOCKET socket, int rc)
 	FUNC_ENTRY;
 	/* a partial write is now complete for a socket - this will be on a publish*/
 
+	/* called from Socket_getReadySocket, so without mqttclient_mutex: MQTTClient_destroy could be
+	 * freeing the client meanwhile (security report #1307) */
+	Paho_thread_lock_mutex(mqttclient_mutex);
+	if (rc > 0) /* the write is complete, so send any acks queued meanwhile */
+		MQTTProtocol_writeAvailable(socket);
 	MQTTProtocol_checkPendingWrites();
 
 	/* find the client using this socket */
-	if ((found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
+	if (handles && (found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
 	{
 		MQTTClients* m = (MQTTClients*)(found->content);
 
 		m->c->net.lastSent = MQTTTime_now();
 	}
+	Paho_thread_unlock_mutex(mqttclient_mutex);
 	FUNC_EXIT;
 }
 
@@ -3308,12 +3315,15 @@ static void MQTTClient_writeContinue(SOCKET socket)
 {
 	ListElement* found = NULL;
 
-	if ((found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
+	/* as for MQTTClient_writeComplete */
+	Paho_thread_lock_mutex(mqttclient_mutex);
+	if (handles && (found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
 	{
 		MQTTClients* m = (MQTTClients*)(found->content);
 
 		m->c->net.lastSent = MQTTTime_now();
 	}
+	Paho_thread_unlock_mutex(mqttclient_mutex);
 }
 
 

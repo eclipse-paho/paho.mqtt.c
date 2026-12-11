@@ -3110,6 +3110,27 @@ if(PAHO_BUILD_SHARED)
 	)
 endif()
 
+# Security report 1307: the async client searched its list of clients for a continued write without its mutex
+if(PAHO_BUILD_STATIC)
+	add_executable(test_async_write_continue-static test_async_write_continue.c)
+	target_link_libraries(test_async_write_continue-static paho-mqtt3a-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_async_write_continue-1-create-destroy-during-partial-writes-static
+		COMMAND "test_async_write_continue-static" "--test_no" "1"
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_async_write_continue test_async_write_continue.c)
+	target_link_libraries(test_async_write_continue paho-mqtt3a ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_async_write_continue-1-create-destroy-during-partial-writes
+		COMMAND "test_async_write_continue" "--test_no" "1"
+	)
+endif()
+
 # Issue 1744: a SUBACK with the wrong number of return codes
 
 # A duplicate inbound QoS 2 PUBLISH, sent again before the PUBREL. The test uses

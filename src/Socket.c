@@ -26,6 +26,7 @@
  *    Ian Craggs - fix for issue #186
  *    Ian Craggs - remove StackTrace print debugging calls
  *    Ian Craggs - fail a read when no buffer can be allocated for it
+ *    Ian Craggs - call the write continue callback without the socket mutex, like write complete - security report #1307
  *******************************************************************************/
 
 /**
@@ -1891,6 +1892,7 @@ int Socket_continueWrites(SOCKET* sock, mutex_type mutex)
 {
 	int rc1 = 0;
 	ListElement* curpending = mod_s.write_pending->first;
+	int next_socket = -1;
 
 	FUNC_ENTRY;
 	while (curpending && curpending->content)
@@ -1906,7 +1908,8 @@ int Socket_continueWrites(SOCKET* sock, mutex_type mutex)
 		/* find the socket in the fds structure */
 		fd = bsearch(&socket, mod_s.saved.fds_write, (size_t)mod_s.saved.nfds, sizeof(mod_s.saved.fds_write[0]), cmpsockfds);
 
-		if ((fd->revents & POLLOUT) && ((rc = Socket_continueWrite(socket)) != 0))
+		/* a socket whose write became pending after the poll isn't in the saved set */
+		if (fd && (fd->revents & POLLOUT) && ((rc = Socket_continueWrite(socket)) != 0))
 #endif
 		{
 			if (!SocketBuffer_writeComplete(socket))
@@ -1926,16 +1929,30 @@ int Socket_continueWrites(SOCKET* sock, mutex_type mutex)
 
 			if (writecomplete)
 			{
+				/* the callback takes the client library's mutex, which is locked before this one elsewhere */
+				next_socket = (curpending && curpending->content) ? *(int*)(curpending->content) : -1;
 				Paho_thread_unlock_mutex(mutex);
 				(*writecomplete)(socket, rc);
 				Paho_thread_lock_mutex(mutex);
+				/* other threads may have changed the list meanwhile, so find the next socket again */
+				curpending = (next_socket == -1) ? NULL : ListFindItem(mod_s.write_pending, &next_socket, intcompare);
 			}
 		}
 		else
+		{
 			ListNextElement(mod_s.write_pending, &curpending);
 
-		if (writecontinue && rc == 0)
-			(*writecontinue)(socket);
+			if (writecontinue && rc == 0)
+			{
+				/* as for writecomplete. The callback finds the client in the client library's list,
+				 * which is only safe with that library's mutex (security report #1307) */
+				next_socket = (curpending && curpending->content) ? *(int*)(curpending->content) : -1;
+				Paho_thread_unlock_mutex(mutex);
+				(*writecontinue)(socket);
+				Paho_thread_lock_mutex(mutex);
+				curpending = (next_socket == -1) ? NULL : ListFindItem(mod_s.write_pending, &next_socket, intcompare);
+			}
+		}
 
 		if (rc == SOCKET_ERROR)
 		{
