@@ -3028,6 +3028,37 @@ if(PAHO_BUILD_SHARED)
 	)
 endif()
 
+# Security report 1570: the sync client freed a message while messageArrived was using it
+if(PAHO_BUILD_STATIC)
+	add_executable(test_sync_message_in_callback-static test_sync_message_in_callback.c)
+	target_link_libraries(test_sync_message_in_callback-static paho-mqtt3c-static ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_sync_message_in_callback-1-callback-frees-static
+		COMMAND "test_sync_message_in_callback-static" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_sync_message_in_callback-2-callback-keeps-static
+		COMMAND "test_sync_message_in_callback-static" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
+if(PAHO_BUILD_SHARED)
+	add_executable(test_sync_message_in_callback test_sync_message_in_callback.c)
+	target_link_libraries(test_sync_message_in_callback paho-mqtt3c ${LIBS_SYSTEM})
+
+	add_test(
+		NAME test_sync_message_in_callback-1-callback-frees
+		COMMAND "test_sync_message_in_callback" "--test_no" "1" "--connection" ${MQTT_TEST_BROKER}
+	)
+
+	add_test(
+		NAME test_sync_message_in_callback-2-callback-keeps
+		COMMAND "test_sync_message_in_callback" "--test_no" "2" "--connection" ${MQTT_TEST_BROKER}
+	)
+endif()
+
 # Issue 1744: a SUBACK with the wrong number of return codes
 
 # A duplicate inbound QoS 2 PUBLISH, sent again before the PUBREL. The test uses
