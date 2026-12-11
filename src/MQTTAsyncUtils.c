@@ -29,6 +29,7 @@
  *    Ian Craggs - record the holder of mqttasync_mutex, and refuse commands while destroying - issues #1750, #1751
  *    Ian Craggs - call the failure callback of a publish dropped from a full buffer without holding mqttcommand_mutex
  *    Ian Craggs - set a worker thread's state to STOPPED only after its OpenSSL cleanup - issue #1763
+ *    Ian Craggs - match an ack to a command of the right type - security report #1568
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -2420,11 +2421,12 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 				{
 					ListElement* current = NULL;
 
-					/* use the msgid to find the callback to be called */
+					/* use the msgid to find the callback to be called. Publishes, subscribes and unsubscribes
+					 * share message ids, so the command type must match too (security report #1568) */
 					while (ListNextElement(m->responses, &current))
 					{
 						MQTTAsync_queuedCommand* command = (MQTTAsync_queuedCommand*)(current->content);
-						if (command->command.token == ((Suback*)pack)->msgId)
+						if (command->command.type == SUBSCRIBE && command->command.token == ((Suback*)pack)->msgId)
 						{
 							Suback* sub = (Suback*)pack;
 							if (!ListDetach(m->responses, command)) /* remove the response from the list */
@@ -2555,7 +2557,7 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 					while (ListNextElement(m->responses, &current))
 					{
 						MQTTAsync_queuedCommand* command = (MQTTAsync_queuedCommand*)(current->content);
-						if (command->command.token == ((Unsuback*)pack)->msgId)
+						if (command->command.type == UNSUBSCRIBE && command->command.token == ((Unsuback*)pack)->msgId)
 						{
 							if (!ListDetach(m->responses, command)) /* remove the response from the list */
 								Log(LOG_ERROR, -1, "Unsubscribe command not removed from command list");
@@ -3381,11 +3383,12 @@ static MQTTPacket* MQTTAsync_cycle(SOCKET* sock, unsigned long timeout, int* rc)
 						Log(TRACE_MIN, -1, "Calling deliveryComplete for client %s, msgid %d", m->c->clientID, msgid);
 						(*(m->dc))(m->dcContext, msgid);
 					}
-					/* use the msgid to find the callback to be called */
+					/* use the msgid to find the callback to be called. Publishes, subscribes and unsubscribes
+					 * share message ids, so the command type must match too (security report #1568) */
 					while (ListNextElement(m->responses, &current))
 					{
 						MQTTAsync_queuedCommand* command = (MQTTAsync_queuedCommand*)(current->content);
-						if (command->command.token == msgid)
+						if (command->command.type == PUBLISH && command->command.token == msgid)
 						{
 							if (!ListDetach(m->responses, command)) /* then remove the response from the list */
 								Log(LOG_ERROR, -1, "Publish command not removed from command list");
