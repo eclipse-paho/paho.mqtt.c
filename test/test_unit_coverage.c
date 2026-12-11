@@ -23,6 +23,7 @@
  *    Ian Craggs - tests for fields longer than a 2-byte length allows - issue #1746
  *    Ian Craggs - free the websocket data of the connection in the WebSocket_upgrade test
  *    Ian Craggs - tests for allocations which overflow, and socket buffers which can't be allocated
+ *    Ian Craggs - test for base64 decoding bytes over 127 - issue #1772
  *******************************************************************************/
 
 /**
@@ -242,6 +243,21 @@ static void test_base64(void)
 	/* decode: invalid character in the 4th position of a quad */
 	r = Base64_decode((b64_data_t*)out, sizeof(out), "ABC!", 4);
 	TEST_EXPECT("base64 decode with invalid 4th char stops at 2 bytes", r == 2);
+
+	/* decode: no byte over 127 is valid. Where char is signed they are negative, so were used
+	 * to read before the start of the decode table - issue #1772 */
+	for (i = 128; i < 256; ++i)
+	{
+		char quad[4] = { 'A', 'B', 'C', 'D' };
+
+		quad[2] = (char)i;
+		r = Base64_decode((b64_data_t*)out, sizeof(out), quad, sizeof(quad));
+		TEST_EXPECT("base64 decode with 3rd char over 127 stops at 1 byte", r == 1);
+		quad[2] = 'C';
+		quad[3] = (char)i;
+		r = Base64_decode((b64_data_t*)out, sizeof(out), quad, sizeof(quad));
+		TEST_EXPECT("base64 decode with 4th char over 127 stops at 2 bytes", r == 2);
+	}
 #endif
 
 	/* decodeLength / encodeLength edge cases (NULL / short inputs) */
