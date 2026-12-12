@@ -37,7 +37,7 @@
  * In test 1, MQTTClient has callbacks, so that its background thread receives the
  * packets.
  *
- * The test runs its own minimal MQTT server in a thread, which sends the packet
+ * The test runs its own minimal MQTT server, mqtt_server.c, which sends the packet
  * after the CONNACK, followed by a QoS 0 PUBLISH. The packets are read in order,
  * so once the message has arrived, the packet before it has been processed. Memory
  * left unfreed is reported by the heap tracking when the client is destroyed. No
@@ -59,12 +59,10 @@
 #include <time.h>
 #include <errno.h>
 
+#include "mqtt_server.h"
+
 #if !defined(_WINDOWS)
 #include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <pthread.h>
 #include <unistd.h>
 #else
 #include <windows.h>
@@ -191,107 +189,23 @@ void myassert(char* filename, int lineno, char* description, int value,
 #if !defined(_WINDOWS)
 
 /*
- * A minimal MQTT server, enough for this test: it accepts connections one after
- * the other, answers CONNECT with a CONNACK followed by the packets of the test,
- * and then reads until the client disconnects.
+ * The test server answers CONNECT with a CONNACK followed by the packets of the test.
  */
 struct
 {
-	int listen_fd;
-	int port;
-	pthread_t thread;
-	int MQTTVersion;           /* of the CONNACK */
+	struct mqtt_server* server;
 	const unsigned char* packets; /* sent after the CONNACK */
 	size_t packets_len;
-} server = {-1, 0};
+} server;
 
-int read_packet(int fd, unsigned char* type)
+enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, int header,
+		const unsigned char* body, size_t len, void* context)
 {
-	unsigned char b;
-	int len = 0, multiplier = 1;
-	char buf[1024];
-
-	if (recv(fd, type, 1, 0) != 1)
-		return -1;
-	do
-	{
-		if (recv(fd, &b, 1, 0) != 1)
-			return -1;
-		len += (b & 127) * multiplier;
-		multiplier *= 128;
-	} while (b & 128);
-	while (len > 0)
-	{
-		int n = (int)recv(fd, buf, (len > (int)sizeof(buf)) ? sizeof(buf) : (size_t)len, 0);
-		if (n <= 0)
-			return -1;
-		len -= n;
-	}
-	return 0;
-}
-
-void* server_thread(void* arg)
-{
-	int fd;
-
-	while ((fd = accept(server.listen_fd, NULL, NULL)) >= 0)
-	{
-		unsigned char type;
-
-		while (read_packet(fd, &type) == 0)
-		{
-			if ((type >> 4) == 1) /* CONNECT */
-			{
-				unsigned char connack3[] = {0x20, 0x02, 0x00, 0x00};
-				unsigned char connack5[] = {0x20, 0x03, 0x00, 0x00, 0x00};
-
-				if (server.MQTTVersion >= MQTTVERSION_5)
-					send(fd, connack5, sizeof(connack5), 0);
-				else
-					send(fd, connack3, sizeof(connack3), 0);
-				send(fd, server.packets, server.packets_len, 0);
-			}
-			else if ((type >> 4) == 14) /* DISCONNECT */
-				break;
-		}
-		close(fd);
-	}
-	return NULL;
-}
-
-int start_server(int MQTTVersion, const unsigned char* packets, size_t packets_len)
-{
-	struct sockaddr_in addr;
-	socklen_t len = sizeof(addr);
-	int on = 1;
-
-	server.MQTTVersion = MQTTVersion;
-	server.packets = packets;
-	server.packets_len = packets_len;
-	if ((server.listen_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0)
-		return -1;
-	setsockopt(server.listen_fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-	memset(&addr, '\0', sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	addr.sin_port = 0;
-	if (bind(server.listen_fd, (struct sockaddr*)&addr, sizeof(addr)) != 0 ||
-		listen(server.listen_fd, 5) != 0 ||
-		getsockname(server.listen_fd, (struct sockaddr*)&addr, &len) != 0)
-		return -1;
-	server.port = ntohs(addr.sin_port);
-	return pthread_create(&server.thread, NULL, server_thread, NULL);
-}
-
-void stop_server(void)
-{
-	if (server.listen_fd >= 0)
-	{
-		shutdown(server.listen_fd, SHUT_RDWR);
-		close(server.listen_fd);
-		pthread_join(server.thread, NULL);
-		server.listen_fd = -1;
-	}
+	if ((header >> 4) != 1) /* not CONNECT */
+		return MQTT_SERVER_DEFAULT;
+	mqtt_server_send_connack(conn, 0, 0);
+	mqtt_server_send(conn, server.packets, server.packets_len);
+	return MQTT_SERVER_HANDLED;
 }
 
 
@@ -553,7 +467,6 @@ int run_test(char* testname, int MQTTVersion, const unsigned char* packets, size
 {
 	Client c = NULL;
 	Client_createOptions createOpts = Client_createOptions_initializer;
-	char uri[64];
 	int rc;
 
 	MyLog(LOGA_INFO, "Starting %s", testname);
@@ -562,15 +475,16 @@ int run_test(char* testname, int MQTTVersion, const unsigned char* packets, size
 	Client_setTraceCallback(traceCallback);
 	Client_setTraceLevel();
 
-	if (start_server(MQTTVersion, packets, packets_len) != 0)
+	server.packets = packets;
+	server.packets_len = packets_len;
+	if ((server.server = mqtt_server_start(on_packet, NULL)) == NULL)
 	{
 		assert("test server started", 0, "errno %d\n", errno);
 		goto exit;
 	}
 
-	snprintf(uri, sizeof(uri), "tcp://127.0.0.1:%d", server.port);
 	createOpts.MQTTVersion = MQTTVersion;
-	rc = Client_createWithOptions(&c, uri, "unexpected packets", MQTTCLIENT_PERSISTENCE_NONE, NULL, &createOpts);
+	rc = Client_createWithOptions(&c, mqtt_server_uri(server.server), "unexpected packets", MQTTCLIENT_PERSISTENCE_NONE, NULL, &createOpts);
 	assert("good rc from create", rc == CLIENT_SUCCESS, "rc was %d\n", rc);
 	if (rc != CLIENT_SUCCESS)
 		goto exit;
@@ -589,7 +503,8 @@ destroy:
 	Client_destroy(&c); /* the last client, so the heap is checked */
 	assert("no memory left unfreed", results.heap_errors == 0, "%d heap errors\n", results.heap_errors);
 exit:
-	stop_server();
+	mqtt_server_stop(server.server);
+	server.server = NULL;
 	Client_setTraceCallback(NULL);
 	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",
 			(failures == 0) ? "passed" : "failed", testname, tests, failures);

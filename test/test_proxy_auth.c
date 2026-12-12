@@ -29,13 +29,13 @@
  * decoded, but a '%' which wasn't followed by two hexadecimal digits made the
  * decoding loop forever, so the connect never returned. Such a '%' is now kept as
  * it is.
- * A proxy in a thread of this test captures the CONNECT request, and rejects it,
+ * A proxy, http_proxy.c, captures the CONNECT request, and rejects it,
  * so the connect fails, and no broker is needed.
  * Test 1: an escape, %41, is decoded
  * Test 2: a '%' at the end of the password
  * Test 3: a '%' followed by characters which aren't hexadecimal digits
  * Test 4: a '%' followed by one hexadecimal digit and the '@'
- * The test uses POSIX sockets and threads, so it isn't built on Windows.
+ * The test uses POSIX functions, so it isn't built on Windows.
  */
 
 #include "MQTTClient.h"
@@ -48,16 +48,10 @@
 #include <stdarg.h>
 #include <time.h>
 #include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
 
-#if !defined(MSG_NOSIGNAL)
-#define MSG_NOSIGNAL 0 /* macOS: SIGPIPE is ignored in main instead */
-#endif
+#include "http_proxy.h"
 
 void usage(void)
 {
@@ -151,102 +145,14 @@ void myassert(char* filename, int lineno, char* description, int value,
 }
 
 
-/* The proxy, which captures the CONNECT request and rejects it */
-
-#define REQUEST_SIZE 4096
-
-struct proxy
-{
-	int listen_fd;
-	int port;
-	char request[REQUEST_SIZE];
-	const char* error; /* set if the proxy failed */
-	pthread_t thread;
-};
-
-/* read an HTTP request, up to the empty line which ends its headers */
-static int read_request(int fd, char* request, size_t size)
-{
-	size_t len = 0;
-
-	while (len < size - 1 && (len < 4 || memcmp(&request[len - 4], "\r\n\r\n", 4) != 0))
-	{
-		ssize_t rc = recv(fd, &request[len], 1, 0);
-
-		if (rc <= 0)
-			return -1;
-		++len;
-	}
-	request[len] = '\0';
-	return 0;
-}
-
-static void* proxy_thread(void* arg)
-{
-	static const char* rejected = "HTTP/1.1 403 Forbidden\r\n\r\n";
-	struct proxy* p = arg;
-	struct pollfd pfd;
-	struct timeval timeout = {10, 0};
-	int fd;
-
-	pfd.fd = p->listen_fd;
-	pfd.events = POLLIN;
-	if (poll(&pfd, 1, 10000) != 1 || (fd = accept(p->listen_fd, NULL, NULL)) < 0)
-	{
-		p->error = "the client didn't connect";
-		return NULL;
-	}
-	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-
-	if (read_request(fd, p->request, sizeof(p->request)) != 0)
-		p->error = "failed to read the CONNECT request";
-	else
-		/* rejecting the request makes the client's connect fail straight away */
-		send(fd, rejected, strlen(rejected), MSG_NOSIGNAL);
-	close(fd);
-	return NULL;
-}
-
-static int start_proxy(struct proxy* p)
-{
-	struct sockaddr_in addr;
-	socklen_t addr_len = sizeof(addr);
-	int on = 1;
-
-	memset(p, '\0', sizeof(*p));
-	if ((p->listen_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0)
-		return -1;
-	setsockopt(p->listen_fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-	memset(&addr, '\0', sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	addr.sin_port = 0; /* any free port */
-	if (bind(p->listen_fd, (struct sockaddr*)&addr, sizeof(addr)) != 0 ||
-			listen(p->listen_fd, 1) != 0 ||
-			getsockname(p->listen_fd, (struct sockaddr*)&addr, &addr_len) != 0 ||
-			pthread_create(&p->thread, NULL, proxy_thread, p) != 0)
-	{
-		close(p->listen_fd);
-		return -1;
-	}
-	p->port = ntohs(addr.sin_port);
-	return 0;
-}
-
-static void stop_proxy(const struct proxy* p)
-{
-	pthread_join(p->thread, NULL);
-	close(p->listen_fd);
-}
-
-
 /* connect through a proxy whose URL has the given user and password, and check the
    Proxy-authorization header of the CONNECT request */
 static int run_test(const char* testname, const char* userinfo, const char* expected_auth)
 {
 	MQTTClient_connectOptions opts = MQTTClient_connectOptions_initializer;
 	MQTTClient c = NULL;
-	struct proxy proxy;
+	struct http_proxy* proxy;
+	const char* request = NULL;
 	char proxy_uri[100];
 	char expected[200];
 	int rc;
@@ -254,9 +160,9 @@ static int run_test(const char* testname, const char* userinfo, const char* expe
 	MyLog(LOGA_INFO, "Starting %s", testname);
 	tests = failures = 0;
 
-	rc = start_proxy(&proxy);
-	assert("proxy started", rc == 0, "rc was %d\n", rc);
-	if (rc != 0)
+	proxy = http_proxy_start(403);
+	assert("proxy started", proxy != NULL, "proxy %p\n", (void*)proxy);
+	if (proxy == NULL)
 		goto exit;
 
 	rc = MQTTClient_create(&c, "tcp://broker.invalid:1883", "proxy auth", MQTTCLIENT_PERSISTENCE_NONE, NULL);
@@ -267,7 +173,7 @@ static int run_test(const char* testname, const char* userinfo, const char* expe
 	opts.connectTimeout = 2;
 	/* only one attempt: with the default, the client tries MQTT 3.1 after 3.1.1 */
 	opts.MQTTVersion = MQTTVERSION_3_1_1;
-	snprintf(proxy_uri, sizeof(proxy_uri), "http://%s@127.0.0.1:%d", userinfo, proxy.port);
+	snprintf(proxy_uri, sizeof(proxy_uri), "http://%s@127.0.0.1:%d", userinfo, http_proxy_port(proxy));
 	opts.httpProxy = proxy_uri;
 	/* the proxy rejects the CONNECT request, so the connect fails */
 	rc = MQTTClient_connect(c, &opts);
@@ -275,15 +181,17 @@ static int run_test(const char* testname, const char* userinfo, const char* expe
 	MQTTClient_destroy(&c);
 
 stop:
-	stop_proxy(&proxy);
-	assert("proxy succeeded", proxy.error == NULL, "proxy error: %s\n", proxy.error);
-	if (proxy.error == NULL)
+	request = http_proxy_request(proxy, 0);
+	assert("CONNECT request received", request != NULL && http_proxy_requests(proxy) == 1,
+		"%d requests\n", http_proxy_requests(proxy));
+	if (request)
 	{
-		MyLog(LOGA_DEBUG, "CONNECT request:\n%s", proxy.request);
+		MyLog(LOGA_DEBUG, "CONNECT request:\n%s", request);
 		snprintf(expected, sizeof(expected), "\r\nProxy-authorization: Basic %s\r\n", expected_auth);
-		assert("Proxy-authorization header", strstr(proxy.request, expected) != NULL,
-			"request was\n%s\nexpected Proxy-authorization: Basic %s\n", proxy.request, expected_auth);
+		assert("Proxy-authorization header", strstr(request, expected) != NULL,
+			"request was\n%s\nexpected Proxy-authorization: Basic %s\n", request, expected_auth);
 	}
+	http_proxy_stop(proxy);
 exit:
 	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",
 			(failures == 0) ? "passed" : "failed", testname, tests, failures);
