@@ -61,7 +61,7 @@ size_t MQTTProtocol_addressPort(const char* uri, int* port, const char **topic, 
 	char* topic_pos;
 
 	FUNC_ENTRY;
-	colon_pos = strrchr(uri, ':'); /* reverse find to allow for ':' in IPv6 addresses */
+	colon_pos = strrchr(buf, ':'); /* reverse find to allow for ':' in IPv6 addresses */
 
 	if (uri[0] == '[')
 	{  /* ip v6 */
@@ -100,6 +100,20 @@ size_t MQTTProtocol_addressPort(const char* uri, int* port, const char **topic, 
 	}
 	FUNC_EXIT;
 	return len;
+}
+
+
+/**
+ * The port to connect to the broker on when the URI doesn't have one
+ * @param ssl whether the connection uses TLS
+ * @param websocket whether the connection uses WebSockets
+ * @return the default port
+ */
+int MQTTProtocol_defaultPort(int ssl, int websocket)
+{
+	if (ssl)
+		return websocket ? WSS_DEFAULT_PORT : SECURE_MQTT_DEFAULT_PORT;
+	return websocket ? WS_DEFAULT_PORT : MQTT_DEFAULT_PORT;
 }
 
 
@@ -143,6 +157,11 @@ int MQTTProtocol_connect(const char* address, Clients* aClient, int unixsock, in
 
 	FUNC_ENTRY;
 	aClient->good = 1;
+	/* don't reuse a proxy set up for a previous connection */
+	aClient->net.http_proxy = NULL;
+#if defined(OPENSSL)
+	aClient->net.https_proxy = NULL;
+#endif
 
 	if (!unixsock)
 	{
@@ -185,6 +204,9 @@ int MQTTProtocol_connect(const char* address, Clients* aClient, int unixsock, in
 #if defined(OPENSSL)
 	if (!unixsock)
 	{
+		/* p0 may still hold the plain HTTP proxy from the block above, which
+		 * is a separate setting - don't let it stand in for the HTTPS one. */
+		p0 = NULL;
 		if (aClient->httpsProxy)
 			p0 = aClient->httpsProxy;
 		else /* if the proxy isn't set in the API then we can look in the environment */
@@ -268,11 +290,9 @@ int MQTTProtocol_connect(const char* address, Clients* aClient, int unixsock, in
 #endif
 	else {
 #if defined(OPENSSL)
-		addr_len = MQTTProtocol_addressPort(address, &port, NULL, ssl ?
-				(websocket ? WSS_DEFAULT_PORT : SECURE_MQTT_DEFAULT_PORT) :
-				(websocket ? WS_DEFAULT_PORT : MQTT_DEFAULT_PORT) );
+		addr_len = MQTTProtocol_addressPort(address, &port, NULL, MQTTProtocol_defaultPort(ssl, websocket));
 #else
-		addr_len = MQTTProtocol_addressPort(address, &port, NULL, websocket ? WS_DEFAULT_PORT : MQTT_DEFAULT_PORT);
+		addr_len = MQTTProtocol_addressPort(address, &port, NULL, MQTTProtocol_defaultPort(0, websocket));
 #endif
 #if defined(__GNUC__) && defined(__linux__)
 		if (timeout < 0)
@@ -292,7 +312,7 @@ int MQTTProtocol_connect(const char* address, Clients* aClient, int unixsock, in
 		{
 			if (aClient->net.https_proxy) {
 				aClient->connect_state = PROXY_CONNECT_IN_PROGRESS;
-				rc = Proxy_connect( &aClient->net, 1, address);
+				rc = Proxy_connect( &aClient->net, 1, address, MQTTProtocol_defaultPort(1, websocket));
 			}
 			if (rc == 0 && SSLSocket_setSocketForSSL(&aClient->net, aClient->sslopts, address, addr_len) == 1)
 			{
@@ -316,7 +336,7 @@ int MQTTProtocol_connect(const char* address, Clients* aClient, int unixsock, in
 		if (aClient->net.http_proxy) {
 #endif
 			aClient->connect_state = PROXY_CONNECT_IN_PROGRESS;
-			rc = Proxy_connect( &aClient->net, 0, address);
+			rc = Proxy_connect( &aClient->net, 0, address, MQTTProtocol_defaultPort(0, websocket));
 		}
 		if ( websocket )
 		{

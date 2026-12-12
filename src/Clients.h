@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2024 IBM Corp. and Ian Craggs
+ * Copyright (c) 2009, 2026 IBM Corp. and Ian Craggs
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - add SSL support
@@ -17,6 +24,7 @@
  *    Ian Craggs - change will payload to binary
  *    Ian Craggs - password to binary
  *    Ian Craggs - MQTT 5 support
+ *    Ian Craggs - keep the received websocket frames of each connection apart
  *******************************************************************************/
 
 #if !defined(CLIENTS_H)
@@ -45,7 +53,6 @@ typedef struct
 	char* payload;
 	int payloadlen;
 	int refcount;
-	uint8_t mask[4];
 } Publications;
 
 /**
@@ -76,6 +83,9 @@ typedef struct
 	int qos;
 } willMessages;
 
+/** websocket data received on one connection, but not yet processed (WebSocket.c) */
+struct ws_receive_state;
+
 typedef struct
 {
 	SOCKET socket;
@@ -92,6 +102,7 @@ typedef struct
 	char *http_proxy_auth;
 	int websocket; /**< socket has been upgraded to use web sockets */
 	char *websocket_key;
+	struct ws_receive_state* ws_state; /**< websocket frames received on this connection, NULL until needed */
 	const MQTTClient_nameValue* httpHeaders;
 } networkHandles;
 
@@ -135,7 +146,17 @@ typedef struct Clients
 	int keepAliveInterval;          /**< the MQTT keep alive interval */
 	int savedKeepAliveInterval;     /**< saved keep alive interval, in case reset by server keep alive */
 	int retryInterval;              /**< the MQTT retry interval for QoS > 0 */
-	int maxInflightMessages;        /**< the max number of inflight outbound messages we allow */
+	int maxInflightMessages;        /**< MQTT 3.1.1: the max number of inflight QoS > 0 messages in either direction.
+	                                      MQTT 5.0: sent to the server as the CONNECT RECEIVE_MAXIMUM property, limiting
+	                                      the number of inflight incoming QoS > 0 messages we accept from the server */
+	int serverReceiveMaximum;       /**< MQTT 5.0 only: the RECEIVE_MAXIMUM property received in the CONNACK
+	                                      (65535 if not sent by the server), limiting the number of inflight
+	                                      outbound QoS > 0 messages we can send to the server */
+	int incomingQoS1Count;          /**< count of QoS 1 PUBLISH messages received but not yet acknowledged
+	                                      (PUBACK not yet sent, e.g. queued because of pending socket writes).
+	                                      Added to inboundMsgs->count to check that the server isn't sending
+	                                      us more concurrent QoS > 0 publishes than maxInflightMessages allows
+	                                      (MQTT 5.0: the RECEIVE_MAXIMUM we advertised in the CONNECT packet) */
 	willMessages* will;             /**< the MQTT will message, if any */
 	List* inboundMsgs;              /**< inbound in flight messages */
 	List* outboundMsgs;				/**< outbound in flight messages */

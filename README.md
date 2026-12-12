@@ -1,6 +1,7 @@
 [![Builds for Linux](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_linux.yml/badge.svg?branch=master)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_linux.yml?query=branch%3Amaster)
 [![Builds for MacOS](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_macos.yml/badge.svg?branch=master)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_macos.yml?query=branch%3Amaster)
 [![Test LibreSSL](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/test_libressl.yml/badge.svg?branch=master)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/test_libressl.yml?query=branch%3Amaster)
+[![Builds for Windows](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_windows.yml/badge.svg?branch=master)](https://github.com/eclipse-paho/paho.mqtt.c/actions/workflows/build_windows.yml?query=branch%3Amaster)
 [![AppVeyor Build Status](https://ci.appveyor.com/api/projects/status/github/eclipse-paho/paho.mqtt.c?branch=master&svg=true)](https://ci.appveyor.com/project/eclipsewebmaster/paho-mqtt-c/branch/master)
 [![Coverity Scan Build Status](https://scan.coverity.com/projects/2339/badge.svg)](https://scan.coverity.com/projects/paho-c)
 
@@ -160,7 +161,7 @@ Remember, though, that not all of these targets may be available. It depends on 
 A sample *CMakeLists.txt* for an application that uses the asynchronous library with encryption support *(paho-mqtt3as)* might look like this:
 
 ```
-cmake_minimum_required(VERSION 3.5)
+cmake_minimum_required(VERSION 3.12)
 project(MyMQTTApp VERSION 1.0.0 LANGUAGES C)
 
 find_package(eclipse-paho-mqtt-c REQUIRED)

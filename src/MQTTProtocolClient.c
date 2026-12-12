@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - fix for bug 413429 - connectionLost not called
@@ -18,6 +25,9 @@
  *    Ian Craggs - turn off DUP flag for PUBREL - MQTT 3.1.1
  *    Ian Craggs - ensure that acks are not sent if write is outstanding on socket
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - free the received websocket frames of a client when it is freed
+ *    Ian Craggs - writeAvailable is called with the client library's mutex, and checks the client exists
+ *                 - security report #1307
  *******************************************************************************/
 
 /**
@@ -33,12 +43,14 @@
 #include <stdint.h>
 
 #include "MQTTProtocolClient.h"
+#include "MQTTClientOptions.h"
 #if !defined(NO_PERSISTENCE)
 #include "MQTTPersistence.h"
 #endif
 #include "Socket.h"
 #include "SocketBuffer.h"
 #include "StackTrace.h"
+#include "WebSocket.h"
 #include "Heap.h"
 
 #if !defined(min)
@@ -187,8 +199,6 @@ int MQTTProtocol_startPublish(Clients* pubclient, Publish* publish, int qos, int
 		publish = &qos12pub;
 	}
 	rc = MQTTProtocol_startPublishCommon(pubclient, publish, qos, retained);
-	if (qos > 0)
-		memcpy((*mm)->publish->mask, publish->mask, sizeof((*mm)->publish->mask));
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -276,7 +286,6 @@ Publications* MQTTProtocol_storePublication(Publish* publish, int* len)
 	p->payload = publish->payload;
 	publish->payload = NULL;
 	*len += publish->payloadlen;
-	memcpy(p->mask, publish->mask, sizeof(p->mask));
 
 	if ((ListAppend(&(state.publications), p, *len)) == NULL)
 	{
@@ -331,6 +340,11 @@ int MQTTProtocol_handlePublishes(void* pack, SOCKET sock)
 	FUNC_ENTRY;
 	client = (Clients*)(ListFindItem(bstate->clients, &sock, clientSocketCompare)->content);
 	clientid = client->clientID;
+	if (client->MQTTVersion != publish->MQTTVersion)
+	{
+		rc = SOCKET_ERROR;
+		goto exit;
+	}
 
 	/* Format and print publish data to trace */
 	{
@@ -351,19 +365,52 @@ int MQTTProtocol_handlePublishes(void* pack, SOCKET sock)
 
 	socketHasPendingWrites = !Socket_noPendingWrites(sock);
 
+	/* if the message id already exists in the input queue, it's not a new message */
+	if (ListFindItem(client->inboundMsgs, &(publish->msgId), messageIDCompare) == NULL)
+	{
+		/* the server must not send us more concurrent QoS > 0 publishes than we can handle:
+		 * MQTT 5.0: the RECEIVE_MAXIMUM we advertised in our CONNECT packet (client->maxInflightMessages).
+		 * MQTT < 5.0: client->maxInflightMessages is used in both directions. */
+		int inflight = client->inboundMsgs->count + client->incomingQoS1Count + 1; /* +1 for this new message */
+
+		if (inflight > client->maxInflightMessages)
+		{
+			client->good = 0;
+			if (publish->MQTTVersion >= MQTTVERSION_5)
+			{
+				Log(TRACE_PROTOCOL, -1, "Receive maximum (%d) exceeded by server for client %s, disconnecting",
+						client->maxInflightMessages, clientid);
+				MQTTProtocol_closeSession(client, MQTTREASONCODE_RECEIVE_MAXIMUM_EXCEEDED, 1);
+			}
+			else
+			{
+				Log(LOG_ERROR, -1, "Max inflight messages (%d) exceeded by server for client %s, disconnecting",
+						client->maxInflightMessages, clientid);
+				MQTTProtocol_closeSession(client,SOCKET_ERROR,0);
+			}
+			rc = SOCKET_ERROR;
+			goto exit;
+		}
+	}
+
 	if (publish->header.bits.qos == 1)
 	{
 		Protocol_processPublication(publish, client, 1);
-  
+
+		++client->incomingQoS1Count;
+
 		if (socketHasPendingWrites)
 			rc = MQTTProtocol_queueAck(client, PUBACK, publish->msgId);
 		else
+		{
 			rc = MQTTPacket_send_puback(publish->MQTTVersion, publish->msgId, &client->net, client->clientID);
+			--client->incomingQoS1Count;
+		}
 	}
 	else if (publish->header.bits.qos == 2)
 	{
 		/* store publication in inbound list */
-		int len;
+		int len = 0;
 		int already_received = 0;
 		ListElement* listElem = NULL;
 		Messages* m = malloc(sizeof(Messages));
@@ -412,6 +459,12 @@ int MQTTProtocol_handlePublishes(void* pack, SOCKET sock)
 			Protocol_processPublication(&publish1, client, 1);
 			ListRemove(&(state.publications), m->publish);
 			m->publish = NULL;
+		} else if (m->MQTTVersion >= MQTTVERSION_5)
+		{	/* duplicate of a message already delivered, so the topic and payload aren't needed for pubrel.
+			   The payload is still in the packet buffer, so only the topic needs freeing */
+			free(m->publish->topic);
+			ListRemove(&(state.publications), m->publish);
+			m->publish = NULL;
 		} else
 		{	/* allocate and copy payload data as it's needed for pubrel.
 		       For other cases, it's done in Protocol_processPublication */
@@ -437,6 +490,52 @@ exit:
 }
 
 /**
+ * Check whether an acknowledgement doesn't fit the outbound message it is for, which is a
+ * protocol error. For instance, a PUBACK for a QoS 2 message, which Azure IoT Hub sends - issue #1617.
+ * A PUBREC for a QoS 2 message whose PUBREC has already been received is not an error, as the
+ * PUBREC is sent again if the PUBREL is lost.
+ * @param m the outbound message
+ * @param ackType the type of the acknowledgement: PUBACK, PUBREC or PUBCOMP
+ * @return 1 if the acknowledgement is a protocol error, otherwise 0
+ */
+static int wrongAckForMessage(Messages* m, int ackType)
+{
+	int rc = 0;
+
+	if (ackType == PUBACK)
+		rc = (m->qos != 1);
+	else if (ackType == PUBREC)
+		rc = (m->qos != 2);
+	else if (ackType == PUBCOMP)
+		rc = (m->qos != 2 || m->nextMessageType != PUBCOMP);
+	return rc;
+}
+
+
+/**
+ * Check whether an acknowledgement received by a client is a protocol error, because it
+ * doesn't fit the outbound message it is for. The handle functions for the acknowledgement
+ * return SOCKET_ERROR in this case, so that the connection is closed.
+ * @param client the client
+ * @param ackType the type of the acknowledgement: PUBACK, PUBREC or PUBCOMP
+ * @param msgId the message id of the acknowledgement
+ * @return 1 if the acknowledgement is a protocol error, otherwise 0, including when there is
+ * no outbound message with that message id
+ */
+int MQTTProtocol_isWrongAck(Clients* client, int ackType, int msgId)
+{
+	ListElement* found = NULL;
+	int rc = 0;
+
+	FUNC_ENTRY;
+	if ((found = ListFindItem(client->outboundMsgs, &msgId, messageIDCompare)) != NULL)
+		rc = wrongAckForMessage((Messages*)(found->content), ackType);
+	FUNC_EXIT_RC(rc);
+	return rc;
+}
+
+
+/**
  * Process an incoming puback packet for a socket
  * @param pack pointer to the publish packet
  * @param sock the socket on which the packet was received
@@ -458,7 +557,7 @@ int MQTTProtocol_handlePubacks(void* pack, SOCKET sock, Publications** pubToRemo
 	else
 	{
 		Messages* m = (Messages*)(client->outboundMsgs->current->content);
-		if (m->qos != 1)
+		if (wrongAckForMessage(m, PUBACK))
 		{
 			Log(LOG_ERROR, 4, NULL, "PUBACK", client->clientID, puback->msgId, m->qos);
 			rc = SOCKET_ERROR;
@@ -515,10 +614,11 @@ int MQTTProtocol_handlePubrecs(void* pack, SOCKET sock, Publications** pubToRemo
 	else
 	{
 		Messages* m = (Messages*)(client->outboundMsgs->current->content);
-		if (m->qos != 2)
+		if (wrongAckForMessage(m, PUBREC))
 		{
-			if (pubrec->header.bits.dup == 0)
-				Log(TRACE_MIN, 4, NULL, "PUBREC", client->clientID, pubrec->msgId, m->qos);
+			Log(LOG_ERROR, 4, NULL, "PUBREC", client->clientID, pubrec->msgId, m->qos);
+			rc = SOCKET_ERROR;
+			send_pubrel = 0; /* the connection will be closed */
 		}
 		else if (m->nextMessageType != PUBREC)
 		{
@@ -554,7 +654,7 @@ int MQTTProtocol_handlePubrecs(void* pack, SOCKET sock, Publications** pubToRemo
 		}
 	}
 	if (!send_pubrel)
-		; /* only don't send ack on MQTT v5 PUBREC error, otherwise send ack under all circumstances because MQTT state can get out of step */
+		; /* only don't send ack on MQTT v5 PUBREC error or protocol error, otherwise send ack under all circumstances because MQTT state can get out of step */
 	else if (!Socket_noPendingWrites(sock))
 		rc = MQTTProtocol_queueAck(client, PUBREL, pubrec->msgId);
 	else
@@ -670,31 +770,32 @@ int MQTTProtocol_handlePubcomps(void* pack, SOCKET sock, Publications** pubToRem
 	else
 	{
 		Messages* m = (Messages*)(client->outboundMsgs->current->content);
-		if (m->qos != 2)
-			Log(TRACE_MIN, 4, NULL, "PUBCOMP", client->clientID, pubcomp->msgId, m->qos);
+		if (wrongAckForMessage(m, PUBCOMP))
+		{
+			if (m->qos != 2)
+				Log(LOG_ERROR, 4, NULL, "PUBCOMP", client->clientID, pubcomp->msgId, m->qos);
+			else
+				Log(LOG_ERROR, 5, NULL, "PUBCOMP", client->clientID, pubcomp->msgId);
+			rc = SOCKET_ERROR;
+		}
 		else
 		{
-			if (m->nextMessageType != PUBCOMP)
-				Log(TRACE_MIN, 5, NULL, "PUBCOMP", client->clientID, pubcomp->msgId);
+			Log(TRACE_MIN, 6, NULL, "PUBCOMP", client->clientID, pubcomp->msgId);
+			#if !defined(NO_PERSISTENCE)
+				rc = MQTTPersistence_remove(client,
+						(m->MQTTVersion >= MQTTVERSION_5) ? PERSISTENCE_V5_PUBLISH_SENT : PERSISTENCE_PUBLISH_SENT,
+						m->qos, pubcomp->msgId);
+				if (rc != 0)
+					Log(LOG_ERROR, -1, "Error removing PUBCOMP for client id %s msgid %d from persistence", client->clientID, pubcomp->msgId);
+			#endif
+			if (pubToRemove != NULL)
+				*pubToRemove = m->publish;
 			else
-			{
-				Log(TRACE_MIN, 6, NULL, "PUBCOMP", client->clientID, pubcomp->msgId);
-				#if !defined(NO_PERSISTENCE)
-					rc = MQTTPersistence_remove(client,
-							(m->MQTTVersion >= MQTTVERSION_5) ? PERSISTENCE_V5_PUBLISH_SENT : PERSISTENCE_PUBLISH_SENT,
-							m->qos, pubcomp->msgId);
-					if (rc != 0)
-						Log(LOG_ERROR, -1, "Error removing PUBCOMP for client id %s msgid %d from persistence", client->clientID, pubcomp->msgId);
-				#endif
-				if (pubToRemove != NULL)
-					*pubToRemove = m->publish;
-				else
-					MQTTProtocol_removePublication(m->publish);
-				if (m->MQTTVersion >= MQTTVERSION_5)
-					MQTTProperties_free(&m->properties);
-				ListRemove(client->outboundMsgs, m);
-				(++state.msgs_sent);
-			}
+				MQTTProtocol_removePublication(m->publish);
+			if (m->MQTTVersion >= MQTTVERSION_5)
+				MQTTProperties_free(&m->properties);
+			ListRemove(client->outboundMsgs, m);
+			(++state.msgs_sent);
 		}
 	}
 	if (pubcomp->MQTTVersion >= MQTTVERSION_5)
@@ -730,7 +831,7 @@ void MQTTProtocol_keepalive(START_TIME_TYPE now)
 				MQTTTime_difftime(now, client->net.lastReceived) >= (DIFF_TIME_TYPE)(client->keepAliveInterval * 1500))
 			{
 				Log(TRACE_PROTOCOL, -1, "PINGRESP not received in keepalive interval for client %s on socket %d, disconnecting", client->clientID, client->net.socket);
-				MQTTProtocol_closeSession(client, 1);
+				MQTTProtocol_closeSession(client, MQTTREASONCODE_KEEP_ALIVE_TIMEOUT, 1);
 			}
 		}
 		else if (client->ping_due == 1 &&
@@ -742,7 +843,7 @@ void MQTTProtocol_keepalive(START_TIME_TYPE now)
 			{
 				/* ping still outstanding after keep alive interval, so close session */
 				Log(TRACE_PROTOCOL, -1, "PINGREQ still outstanding for client %s on socket %d, disconnecting", client->clientID, client->net.socket);
-				MQTTProtocol_closeSession(client, 1);
+				MQTTProtocol_closeSession(client, MQTTREASONCODE_KEEP_ALIVE_TIMEOUT, 1);
 			}
 		}
 		else if (MQTTTime_difftime(now, client->net.lastSent) >= (DIFF_TIME_TYPE)(client->keepAliveInterval * 1000))
@@ -753,7 +854,7 @@ void MQTTProtocol_keepalive(START_TIME_TYPE now)
 				if (MQTTPacket_send_pingreq(&client->net, client->clientID) != TCPSOCKET_COMPLETE)
 				{
 					Log(TRACE_PROTOCOL, -1, "Error sending PINGREQ for client %s on socket %d, disconnecting", client->clientID, client->net.socket);
-					MQTTProtocol_closeSession(client, 1);
+					MQTTProtocol_closeSession(client, SOCKET_ERROR,0);
 				}
 				else
 				{
@@ -779,7 +880,7 @@ void MQTTProtocol_keepalive(START_TIME_TYPE now)
 				if (MQTTPacket_send_pingreq(&client->net, client->clientID) != TCPSOCKET_COMPLETE)
 				{
 					Log(TRACE_PROTOCOL, -1, "Error sending PINGREQ for client %s on socket %d, disconnecting", client->clientID, client->net.socket);
-					MQTTProtocol_closeSession(client, 1);
+					MQTTProtocol_closeSession(client, SOCKET_ERROR, 0);
 				}
 				else
 				{
@@ -836,15 +937,13 @@ static void MQTTProtocol_retries(START_TIME_TYPE now, Clients* client, int regar
 				publish.payloadlen = m->publish->payloadlen;
 				publish.properties = m->properties;
 				publish.MQTTVersion = m->MQTTVersion;
-				memcpy(publish.mask, m->publish->mask, sizeof(publish.mask));
 				rc = MQTTPacket_send_publish(&publish, 1, m->qos, m->retain, &client->net, client->clientID);
-				memcpy(m->publish->mask, publish.mask, sizeof(m->publish->mask)); /* store websocket mask used in send */
 				if (rc == SOCKET_ERROR)
 				{
 					client->good = 0;
 					Log(TRACE_PROTOCOL, 29, NULL, client->clientID, client->net.socket,
 												Socket_getpeer(client->net.socket));
-					MQTTProtocol_closeSession(client, 1);
+					MQTTProtocol_closeSession(client, rc, 0);
 					client = NULL;
 				}
 				else
@@ -862,7 +961,7 @@ static void MQTTProtocol_retries(START_TIME_TYPE now, Clients* client, int regar
 					client->good = 0;
 					Log(TRACE_PROTOCOL, 29, NULL, client->clientID, client->net.socket,
 							Socket_getpeer(client->net.socket));
-					MQTTProtocol_closeSession(client, 1);
+					MQTTProtocol_closeSession(client, SOCKET_ERROR, 0);
 					client = NULL;
 				}
 				else
@@ -896,7 +995,11 @@ int MQTTProtocol_queueAck(Clients* client, int ackType, int msgId)
 	{
 		ackReq->messageId = msgId;
 		ackReq->ackType = ackType;
-		ListAppend(client->outboundQueue, ackReq, sizeof(AckRequest));
+		if (ListAppend(client->outboundQueue, ackReq, sizeof(AckRequest)) == NULL)
+		{
+			free(ackReq);
+			rc = PAHO_MEMORY_ERROR;
+		}
 	}
 
 	FUNC_EXIT_RC(rc);
@@ -925,7 +1028,7 @@ void MQTTProtocol_retry(START_TIME_TYPE now, int doRetry, int regardless)
 			continue;
 		if (client->good == 0)
 		{
-			MQTTProtocol_closeSession(client, 1);
+			MQTTProtocol_closeSession(client, SOCKET_ERROR, 0);
 			continue;
 		}
 		if (Socket_noPendingWrites(client->net.socket) == 0)
@@ -944,13 +1047,19 @@ void MQTTProtocol_retry(START_TIME_TYPE now, int doRetry, int regardless)
 void MQTTProtocol_freeClient(Clients* client)
 {
 	FUNC_ENTRY;
-	/* free up pending message lists here, and any other allocated data */
-	MQTTProtocol_freeMessageList(client->outboundMsgs);
-	MQTTProtocol_freeMessageList(client->inboundMsgs);
-	ListFree(client->messageQueue);
-	ListFree(client->outboundQueue);
-	free(client->clientID);
-        client->clientID = NULL;
+	/* free up pending message lists here, and any other allocated data. The lists and the
+	 * client ID may be missing if the client couldn't be created completely. */
+	if (client->outboundMsgs)
+		MQTTProtocol_freeMessageList(client->outboundMsgs);
+	if (client->inboundMsgs)
+		MQTTProtocol_freeMessageList(client->inboundMsgs);
+	if (client->messageQueue)
+		ListFree(client->messageQueue);
+	if (client->outboundQueue)
+		ListFree(client->outboundQueue);
+	if (client->clientID)
+		free(client->clientID);
+	client->clientID = NULL;
 	if (client->will)
 	{
 		free(client->will->payload);
@@ -962,40 +1071,16 @@ void MQTTProtocol_freeClient(Clients* client)
 		free((void*)client->username);
 	if (client->password)
 		free((void*)client->password);
-	if (client->httpProxy)
-		free(client->httpProxy);
-	if (client->httpsProxy)
-		free(client->httpsProxy);
+	MQTTClientOptions_freeProxies(client);
 	if (client->net.http_proxy_auth)
 		free(client->net.http_proxy_auth);
+	/* a client destroyed while it is connected still has websocket data */
+	WebSocket_freeState(&client->net);
 #if defined(OPENSSL)
 	if (client->net.https_proxy_auth)
 		free(client->net.https_proxy_auth);
-	if (client->sslopts)
-	{
-		if (client->sslopts->trustStore)
-			free((void*)client->sslopts->trustStore);
-		if (client->sslopts->keyStore)
-			free((void*)client->sslopts->keyStore);
-		if (client->sslopts->privateKey)
-			free((void*)client->sslopts->privateKey);
-		if (client->sslopts->privateKeyPassword)
-			free((void*)client->sslopts->privateKeyPassword);
-		if (client->sslopts->enabledCipherSuites)
-			free((void*)client->sslopts->enabledCipherSuites);
-		if (client->sslopts->struct_version >= 2)
-		{
-			if (client->sslopts->CApath)
-				free((void*)client->sslopts->CApath);
-		}
-		if (client->sslopts->struct_version >= 5)
-		{
-			if (client->sslopts->protos)
-				free((void*)client->sslopts->protos);
-		}
-		free(client->sslopts);
-			client->sslopts = NULL;
-	}
+	MQTTClientOptions_freeSSL(client->sslopts);
+	client->sslopts = NULL;
 #endif
 	/* don't free the client structure itself... this is done elsewhere */
 	FUNC_EXIT;
@@ -1037,7 +1122,8 @@ void MQTTProtocol_freeMessageList(List* msgList)
 
 
 /**
- * Callback that is invoked when the socket is available for writing.
+ * Called by the client library's write complete callback, with the client library's
+ * mutex locked, when the socket is available for writing.
  * This is the last attempt made to acknowledge a message. Failures that
  * occur here are ignored.
  * @param socket the socket that is available for writing
@@ -1050,7 +1136,9 @@ void MQTTProtocol_writeAvailable(SOCKET socket)
 
 	FUNC_ENTRY;
 
-	client = (Clients*)(ListFindItem(bstate->clients, &socket, clientSocketCompare)->content);
+	if ((current = ListFindItem(bstate->clients, &socket, clientSocketCompare)) == NULL)
+		goto exit; /* the client has gone */
+	client = (Clients*)(current->content);
 
 	current = NULL;
 	while (ListNextElement(client->outboundQueue, &current) && rc == 0)
@@ -1061,6 +1149,8 @@ void MQTTProtocol_writeAvailable(SOCKET socket)
 		{
 			case PUBACK:
 				rc = MQTTPacket_send_puback(client->MQTTVersion, ackReq->messageId, &client->net, client->clientID);
+				if (client->incomingQoS1Count > 0)
+					--client->incomingQoS1Count;
 				break;
 			case PUBREC:
 				rc = MQTTPacket_send_pubrec(client->MQTTVersion, ackReq->messageId, &client->net, client->clientID);
@@ -1078,6 +1168,7 @@ void MQTTProtocol_writeAvailable(SOCKET socket)
 	}
 
 	ListEmpty(client->outboundQueue);
+exit:
 	FUNC_EXIT_RC(rc);
 }
 

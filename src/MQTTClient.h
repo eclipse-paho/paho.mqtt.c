@@ -10,12 +10,20 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - multiple server connection support
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - remove const from eyecatchers #168
+ *    Ian Craggs - document MQTTCLIENT_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -45,7 +53,7 @@
  *
  * @brief An MQTT client library in C.
  *
- * Version 1.3.16
+ * Version 1.3.17
  *
  * These pages describe the original more synchronous API which might be
  * considered easier to use.  Some of the calls will block.  For the new
@@ -168,7 +176,8 @@
 #define MQTTCLIENT_TOPICNAME_TRUNCATED -7
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
- * and version number.
+ * and version number, or a string or binary field, such as a topic, client ID, user name,
+ * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
  */
 #define MQTTCLIENT_BAD_STRUCTURE -8
 /**
@@ -772,7 +781,8 @@ typedef struct
 	/**
 	 * The protocol-lists must be in wire-format, which is defined as a vector of non-empty, 8-bit length-prefixed, byte strings.
 	 * The length-prefix byte is not included in the length. Each string is limited to 255 bytes. A byte-string length of 0 is invalid.
-	 * A truncated byte-string is invalid.
+	 * A truncated byte-string is invalid. The whole vector must not be longer than 65535 bytes (RFC 7301).
+	 * The vector is copied on connect, which fails with MQTTCLIENT_BAD_STRUCTURE if the vector is not valid.
 	 * Check documentation for SSL_CTX_set_alpn_protos
 	 * Exists only if struct_version >= 5
 	 */
@@ -928,7 +938,9 @@ typedef struct
    * which the client will connect. Each string takes the form <i>protocol://host:port</i>.
    * <i>protocol</i> must be <i>tcp</i>, <i>ssl</i>, <i>ws</i> or <i>wss</i>.
    * The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library
-   * is linked with.
+   * is linked with. MQTTClient_connect() returns ::MQTTCLIENT_BAD_PROTOCOL if a protocol isn't
+   * supported, and ::MQTTCLIENT_NULL_PARAMETER if a TLS URI is given without #ssl.
+   * Each server is connected to with the transport of its own protocol.
    * For <i>host</i>, you can
    * specify either an IP address or a host name. For instance, to connect to
    * a server running on the local machines with the default MQTT port, specify
@@ -942,7 +954,7 @@ typedef struct
 	 * MQTTVERSION_DEFAULT (0) = default: start with 3.1.1, and if that fails, fall back to 3.1
 	 * MQTTVERSION_3_1 (3) = only try version 3.1
 	 * MQTTVERSION_3_1_1 (4) = only try version 3.1.1
-	 * MQTTVERSION_5 (5) = only try version 5.0
+	 * MQTTVERSION_5 (5) = only try version 5.0, with MQTTClient_connect5() and a client created for MQTT 5.0
 	 */
 	int MQTTVersion;
 	/**
@@ -1017,7 +1029,10 @@ typedef struct
   * structure.
   * @return ::MQTTCLIENT_SUCCESS if the client successfully connects to the
   * server. An error code is returned if the client was unable to connect to
-  * the server.
+  * the server. ::MQTTCLIENT_WRONG_MQTT_VERSION is returned if the client was
+  * created for MQTT version 5.0, or if the options ask for MQTT version 5.0. For
+  * MQTT version 5.0, create the client with MQTTClient_createWithOptions() and
+  * connect with MQTTClient_connect5().
   * Error codes greater than 0 are returned by the MQTT protocol:<br><br>
   * <b>1</b>: Connection refused: Unacceptable protocol version<br>
   * <b>2</b>: Connection refused: Identifier rejected<br>

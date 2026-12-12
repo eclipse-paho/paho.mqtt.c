@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2025 Diehl Metering, Ian Craggs and others
+ * Copyright (c) 2009, 2026 Diehl Metering, Ian Craggs and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -20,7 +20,7 @@
 #include "Clients.h"
 
 /* Notify the IP address and port of the endpoint to proxy, and wait connection to endpoint */
-int Proxy_connect(networkHandles *net, int ssl, const char *hostname);
+int Proxy_connect(networkHandles *net, int ssl, const char *hostname, int default_port);
 
 int Proxy_noProxy(const char* dest, char* no_proxy);
 

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2024 IBM Corp. and others
+ * Copyright (c) 2009, 2026 IBM Corp., Ian Craggs and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,8 +10,16 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
+ *    Ian Craggs - the destroying flag and the mqttasync_mutex helpers - issues #1750, #1751
  *******************************************************************************/
 
 #if !defined(MQTTASYNCUTILS_H_)
@@ -19,12 +27,7 @@
 
 #include "MQTTPacket.h"
 #include "Thread.h"
-
-#define URI_TCP  "tcp://"
-#define URI_MQTT "mqtt://"
-#define URI_WS   "ws://"
-#define URI_WSS  "wss://"
-#define URI_UNIX "unix://"
+#include "MQTTClientOptions.h"
 
 enum MQTTAsync_threadStates
 {
@@ -93,6 +96,7 @@ typedef struct MQTTAsync_struct
 	int unixsock;
 	int ssl;
 	int websocket;
+	MQTTClientOptions_transport serverURITransport; /* the transport of serverURI, which connect uses without serverURIs */
 	Clients* c;
 
 	/* "Global", to the client, callback definitions */
@@ -141,6 +145,7 @@ typedef struct MQTTAsync_struct
 	START_TIME_TYPE lastConnectionFailedTime;
 	int retrying;
 	int reconnectNow;
+	int destroying; /* set by MQTTAsync_destroy, so that no more commands are queued for this client */
 
 	/* MQTT V5 properties */
 	MQTTProperties* connectProps;
@@ -159,7 +164,11 @@ typedef struct
 
 void MQTTAsync_lock_mutex(mutex_type amutex);
 void MQTTAsync_unlock_mutex(mutex_type amutex);
+int MQTTAsync_holdsMutex(void);
+int MQTTAsync_lockUnlessHeld(void);
+void MQTTAsync_unlockIfLocked(int locked);
 void MQTTAsync_terminate(void);
+void MQTTAsync_setTransport(MQTTAsyncs* m, const MQTTClientOptions_transport* transport);
 #if !defined(NO_PERSISTENCE)
 int MQTTAsync_restoreCommands(MQTTAsyncs* client);
 #endif
@@ -168,7 +177,7 @@ void MQTTAsync_emptyMessageQueue(Clients* client);
 void MQTTAsync_freeResponses(MQTTAsyncs* m);
 void MQTTAsync_freeCommands(MQTTAsyncs* m);
 int MQTTAsync_unpersistCommandsAndMessages(Clients* c);
-void MQTTAsync_closeSession(Clients* client, enum MQTTReasonCodes reasonCode, MQTTProperties* props);
+void MQTTAsync_closeSession(Clients* client, enum MQTTReasonCodes reasonCode, MQTTProperties* props, int sendDisconnect);
 int MQTTAsync_disconnect1(MQTTAsync handle, const MQTTAsync_disconnectOptions* options, int internal);
 int MQTTAsync_assignMsgId(MQTTAsyncs* m);
 int MQTTAsync_getNoBufferedMessages(MQTTAsyncs* m);

@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL support
@@ -37,9 +44,15 @@
  *    Ian Craggs - allocate username/password buffers #431
  *    Ian Craggs - MQTT 5.0 support
  *    Ian Craggs - refactor to reduce module size
+ *    Ian Craggs - don't let a connect change the connect data of one in progress
+ *    Ian Craggs - don't copy an empty payload, and reject a bad payload or length - issue #1766
+ *    Ian Craggs - API calls from callbacks don't lock the mutex again, and no requests while destroying - issues #1750, #1751
+ *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
+ *    Ian Craggs - send queued acks from MQTTAsync_writeComplete, with mqttasync_mutex - security report #1307
  *******************************************************************************/
 
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #if !defined(_WIN32)
 	#include <sys/time.h>
@@ -56,6 +69,7 @@
 #include "MQTTAsyncUtils.h"
 #include "utf-8.h"
 #include "MQTTProtocol.h"
+#include "MQTTClientOptions.h"
 #include "MQTTProtocolOut.h"
 #include "Thread.h"
 #include "SocketBuffer.h"
@@ -87,8 +101,7 @@ ClientStates* bstate = &ClientState;
 
 enum MQTTAsync_threadStates sendThread_state = STOPPED;
 enum MQTTAsync_threadStates receiveThread_state = STOPPED;
-thread_id_type sendThread_id = 0,
-               receiveThread_id = 0;
+thread_id_type mqttasync_mutex_owner = 0; /* the thread holding mqttasync_mutex, guarded by thread_id_mutex */
 
 // global objects init declaration
 int MQTTAsync_init(void);
@@ -127,6 +140,7 @@ void MQTTAsync_init_rand(void)
 
 #if defined(_WIN32)
 mutex_type mqttasync_mutex = NULL;
+mutex_type thread_id_mutex = NULL;
 mutex_type socket_mutex = NULL;
 mutex_type mqttcommand_mutex = NULL;
 evt_type send_evt = NULL;
@@ -138,7 +152,7 @@ extern mutex_type log_mutex;
 
 int MQTTAsync_init(void)
 {
-	DWORD rc = 0;
+	int rc = 0;
 
 	if (mqttasync_mutex == NULL)
 	{
@@ -146,6 +160,12 @@ int MQTTAsync_init(void)
 		if (rc != 0)
 		{
 			printf("mqttasync_mutex error %d\n", rc);
+			goto exit;
+		}
+        thread_id_mutex = Paho_thread_create_mutex(&rc);
+		if (rc != 0)
+		{
+			printf("thread_id_mutex error %d\n", rc);
 			goto exit;
 		}
         mqttcommand_mutex = Paho_thread_create_mutex(&rc);
@@ -211,6 +231,8 @@ void MQTTAsync_cleanup(void)
 		Paho_thread_destroy_mutex(socket_mutex);
 	if (mqttasync_mutex)
 		Paho_thread_destroy_mutex(mqttasync_mutex);
+	if (thread_id_mutex)
+		Paho_thread_destroy_mutex(thread_id_mutex);
 }
 
 #if defined(PAHO_MQTT_STATIC)
@@ -253,6 +275,9 @@ BOOL APIENTRY DllMain(HANDLE hModule,
 static pthread_mutex_t mqttasync_mutex_store = PTHREAD_MUTEX_INITIALIZER;
 mutex_type mqttasync_mutex = &mqttasync_mutex_store;
 
+static pthread_mutex_t thread_id_mutex_store = PTHREAD_MUTEX_INITIALIZER;
+mutex_type thread_id_mutex = &thread_id_mutex_store;
+
 static pthread_mutex_t socket_mutex_store = PTHREAD_MUTEX_INITIALIZER;
 mutex_type socket_mutex = &socket_mutex_store;
 
@@ -275,6 +300,8 @@ int MQTTAsync_init(void)
 #endif
 	if ((rc = pthread_mutex_init(mqttasync_mutex, &attr)) != 0)
 		printf("MQTTAsync: error %d initializing async_mutex\n", rc);
+	else if ((rc = pthread_mutex_init(thread_id_mutex, &attr)) != 0)
+		printf("MQTTAsync: error %d initializing thread_id_mutex\n", rc);
 	else if ((rc = pthread_mutex_init(mqttcommand_mutex, &attr)) != 0)
 		printf("MQTTAsync: error %d initializing command_mutex\n", rc);
 	else if ((rc = pthread_mutex_init(socket_mutex, &attr)) != 0)
@@ -289,11 +316,34 @@ int MQTTAsync_init(void)
 #endif
 
 
+/**
+ * Free a client that MQTTAsync_createWithOptions failed to complete, before it was
+ * added to MQTTAsync_handles and returned to the caller.
+ */
+static void MQTTAsync_freeUnpublished(MQTTAsyncs* m)
+{
+	if (m->c)
+	{
+		MQTTProtocol_freeClient(m->c);
+		free(m->c);
+	}
+	if (m->responses)
+		ListFree(m->responses);
+	if (m->serverURI)
+		free(m->serverURI);
+	if (m->createOptions)
+		free(m->createOptions);
+	free(m);
+}
+
+
 int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const char* clientId,
 		int persistence_type, void* persistence_context,  MQTTAsync_createOptions* options)
 {
 	int rc = 0;
 	MQTTAsyncs *m = NULL;
+	MQTTClientOptions_transport transport;
+	int published = 0;
 
 #if (defined(_WIN32)) && defined(PAHO_MQTT_STATIC)
 	 /* intializes mutexes once.  Must come before FUNC_ENTRY */
@@ -314,31 +364,22 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		goto exit;
 	}
 
+	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
+	{
+		rc = MQTTASYNC_BAD_STRUCTURE;
+		goto exit;
+	}
+
 	if (strlen(clientId) == 0 && persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
 	{
 		rc = MQTTASYNC_PERSISTENCE_ERROR;
 		goto exit;
 	}
 
-	if (strstr(serverURI, "://") != NULL)
+	if ((serverURI = MQTTClientOptions_parseURIScheme(serverURI, &transport)) == NULL)
 	{
-		if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) != 0
-		 && strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) != 0
-#if defined(UNIXSOCK)
-		 && strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) != 0
-#endif
-		 && strncmp(URI_WS, serverURI, strlen(URI_WS)) != 0
-#if defined(OPENSSL)
-		 && strncmp(URI_SSL, serverURI, strlen(URI_SSL)) != 0
-		 && strncmp(URI_TLS, serverURI, strlen(URI_TLS)) != 0
-		 && strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) != 0
-		 && strncmp(URI_WSS, serverURI, strlen(URI_WSS)) != 0
-#endif
-			)
-		{
-			rc = MQTTASYNC_BAD_PROTOCOL;
-			goto exit;
-		}
+		rc = MQTTASYNC_BAD_PROTOCOL;
+		goto exit;
 	}
 
 	if (options && options->maxBufferedMessages <= 0)
@@ -363,8 +404,7 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		bstate->clients = ListInitialize();
 		Socket_outInitialize();
 		Socket_setWriteContinueCallback(MQTTAsync_writeContinue);
-		Socket_setWriteCompleteCallback(MQTTAsync_writeComplete);
-		Socket_setWriteAvailableCallback(MQTTProtocol_writeAvailable);
+		Socket_setWriteCompleteCallback(MQTTAsync_writeComplete); /* which calls MQTTProtocol_writeAvailable */
 		MQTTAsync_handles = ListInitialize();
 		MQTTAsync_commands = ListInitialize();
 #if defined(OPENSSL)
@@ -377,54 +417,19 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
-	*handle = m;
 	memset(m, '\0', sizeof(MQTTAsyncs));
-	if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-		serverURI += strlen(URI_TCP);
-	else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-		serverURI += strlen(URI_MQTT);
-#if defined(UNIXSOCK)
-	else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-	{
-		serverURI += strlen(URI_UNIX);
-		m->unixsock = 1;
-	}
-#endif
-	else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-	{
-		serverURI += strlen(URI_WS);
-		m->websocket = 1;
-	}
-#if defined(OPENSSL)
-	else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-	{
-		serverURI += strlen(URI_SSL);
-		m->ssl = 1;
-	}
-	else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-	{
-		serverURI += strlen(URI_TLS);
-		m->ssl = 1;
-	}
-	else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-	{
-		serverURI += strlen(URI_MQTTS);
-		m->ssl = 1;
-	}
-	else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-	{
-		serverURI += strlen(URI_WSS);
-		m->ssl = 1;
-		m->websocket = 1;
-	}
-#endif
+	m->serverURITransport = transport;
+	MQTTAsync_setTransport(m, &transport);
 	if ((m->serverURI = MQTTStrdup(serverURI)) == NULL)
 	{
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
-	m->responses = ListInitialize();
-	ListAppend(MQTTAsync_handles, m, sizeof(MQTTAsyncs));
+	if ((m->responses = ListInitialize()) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 
 	if ((m->c = malloc(sizeof(Clients))) == NULL)
 	{
@@ -454,10 +459,42 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 			rc = PAHO_MEMORY_ERROR;
 			goto exit;
 		}
-		memcpy(m->createOptions, options, sizeof(MQTTAsync_createOptions));
+		{
+			/* copy only the fields that exist in the caller's version of the structure, so as
+			 * not to read past its end, and give the rest their default values (#1727) */
+			MQTTAsync_createOptions defaults = MQTTAsync_createOptions_initializer;
+			size_t len = sizeof(MQTTAsync_createOptions);
+
+			if (options->struct_version == 0)
+				len = offsetof(MQTTAsync_createOptions, MQTTVersion);
+			else if (options->struct_version == 1)
+				len = offsetof(MQTTAsync_createOptions, allowDisconnectedSendAtAnyTime);
+			else if (options->struct_version == 2)
+				len = offsetof(MQTTAsync_createOptions, persistQoS0);
+			*m->createOptions = defaults;
+			memcpy(m->createOptions, options, len);
+		}
 		if (options->struct_version > 0)
 			m->c->MQTTVersion = options->MQTTVersion;
 	}
+
+	/* Only now is the client complete enough for other threads to see it: MQTTAsync_checkTimeouts
+	 * and the other walks of MQTTAsync_handles dereference m->c without checking it.  It goes
+	 * into both lists here, or into neither: a client missing from bstate->clients is one its
+	 * own socket cannot be traced back to. */
+	if (ListAppend(MQTTAsync_handles, m, sizeof(MQTTAsyncs)) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+	if (ListAppend(bstate->clients, m->c, sizeof(Clients) + 3*sizeof(List)) == NULL)
+	{
+		ListDetach(MQTTAsync_handles, m);
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+	*handle = m;
+	published = 1;
 
 #if !defined(NO_PERSISTENCE)
 	rc = MQTTPersistence_create(&(m->c->persistence), persistence_type, persistence_context);
@@ -476,9 +513,10 @@ int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const 
 		}
 	}
 #endif
-	ListAppend(bstate->clients, m->c, sizeof(Clients) + 3*sizeof(List));
 
 exit:
+	if (m && !published)
+		MQTTAsync_freeUnpublished(m);
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
 	FUNC_EXIT_RC(rc);
 	return rc;
@@ -505,7 +543,11 @@ void MQTTAsync_destroy(MQTTAsync* handle)
 	if (m == NULL)
 		goto exit;
 
-	MQTTAsync_closeSession(m->c, MQTTREASONCODE_SUCCESS, NULL);
+	MQTTAsync_closeSession(m->c, MQTTREASONCODE_SUCCESS, NULL, 0);
+
+	/* The outstanding commands' failure callbacks run below, holding mqttasync_mutex.  If one asks
+	 * for another command, such as a reconnect, refuse it: it would outlive the client (#1750). */
+	m->destroying = 1;
 
 	MQTTAsync_NULLPublishResponses(m);
 	MQTTAsync_freeResponses(m);
@@ -557,13 +599,81 @@ exit:
 }
 
 
+/**
+ * Whether a connect is in progress for a client: one being made, or one queued to be made.
+ * Called with mqttasync_mutex held, so neither can start or finish meanwhile.
+ * @param m the client
+ * @return 1 if a connect is in progress, 0 otherwise
+ */
+static int MQTTAsync_connectInProgress(MQTTAsyncs* m)
+{
+	int rc = (m->c->connect_state != NOT_IN_PROGRESS && m->c->connect_state != DISCONNECTING);
+
+	if (rc == 0)
+	{
+		ListElement* current = NULL;
+
+		MQTTAsync_lock_mutex(mqttcommand_mutex);
+		while (ListNextElement(MQTTAsync_commands, &current))
+		{
+			MQTTAsync_queuedCommand* cmd = (MQTTAsync_queuedCommand*)(current->content);
+
+			if (cmd->client == m && cmd->command.type == CONNECT)
+			{
+				rc = 1;
+				break;
+			}
+		}
+		MQTTAsync_unlock_mutex(mqttcommand_mutex);
+	}
+	return rc;
+}
+
+/**
+ * Is any connect field longer than the 65535 bytes that its 2-byte length field can describe?
+ * @param options the connect options, already checked for their structure versions
+ * @param MQTTVersion the MQTT version to connect with
+ * @return 1 if one is, otherwise 0
+ */
+static int MQTTAsync_connectFieldsTooLong(const MQTTAsync_connectOptions* options, int MQTTVersion)
+{
+	int rc = 0;
+
+	if (options->username && strlen(options->username) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (options->password && strlen(options->password) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (!options->password && options->struct_version >= 5 && options->binarypwd.data &&
+			(options->binarypwd.len < 0 || options->binarypwd.len > MQTT_MAX_FIELD_LENGTH))
+		rc = 1;
+	else if (options->will)
+	{
+		if (strlen(options->will->topicName) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+		else if (options->will->struct_version == 1 && options->will->payload.data)
+		{
+			if (options->will->payload.len < 0 || options->will->payload.len > MQTT_MAX_FIELD_LENGTH)
+				rc = 1;
+		}
+		else if (options->will->message && strlen(options->will->message) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+	}
+	/* the properties only exist in version 6 and later structures */
+	if (rc == 0 && MQTTVersion >= MQTTVERSION_5 && options->struct_version >= 6 &&
+			(!MQTTProperties_lengthsValid(options->connectProperties) ||
+			 !MQTTProperties_lengthsValid(options->willProperties)))
+		rc = 1;
+	return rc;
+}
+
+
 int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 {
 	MQTTAsyncs* m = handle;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsync_queuedCommand* conn;
-	thread_id_type thread_id = 0;
 	int locked = 0;
+	int MQTTVersion = MQTTVERSION_DEFAULT;
 
 	FUNC_ENTRY;
 	if (options == NULL)
@@ -579,29 +689,16 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	}
 
 #if defined(OPENSSL)
-	if (m->ssl && options->ssl == NULL)
+	/* ssl only exists in version 1 and later structures, serverURIs in version 2 and later */
+	if (m->serverURITransport.ssl && (options->struct_version == 0 || options->ssl == NULL))
 	{
 		rc = MQTTASYNC_NULL_PARAMETER;
 		goto exit;
 	}
-	if (options->ssl == NULL && options->serverURIcount > 0)
-	{
-		int i = 0;
-		for (i = 0; i < options->serverURIcount; i++)
-		{
-			char* serverURI = options->serverURIs[i];
-			printf("checking %s\n", serverURI);
-			if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0 ||
-				strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0 ||
-				strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0 ||
-				strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-			{
-				rc = MQTTASYNC_NULL_PARAMETER;
-				goto exit;
-			}
-		}
-	}
 #endif
+	if (options->struct_version >= 2 && (rc = MQTTClientOptions_checkServerURIs(options->serverURIs,
+			options->serverURIcount, options->ssl != NULL)) != MQTTASYNC_SUCCESS)
+		goto exit;
 
 	if (options->will) /* check validity of will options structure */
 	{
@@ -633,7 +730,9 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 			goto exit;
 		}
 	}
-	if (options->MQTTVersion >= MQTTVERSION_5 && m->c->MQTTVersion < MQTTVERSION_5)
+	/* MQTTVersion only exists in version 3 and later structures */
+	MQTTVersion = (options->struct_version >= 3) ? options->MQTTVersion : MQTTVERSION_DEFAULT;
+	if (MQTTVersion >= MQTTVERSION_5 && m->c->MQTTVersion < MQTTVERSION_5)
 	{
 		rc = MQTTASYNC_WRONG_MQTT_VERSION;
 		goto exit;
@@ -644,17 +743,22 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 		rc = MQTTASYNC_BAD_UTF8_STRING;
 		goto exit;
 	}
-	if (options->MQTTVersion >= MQTTVERSION_5 && options->struct_version < 6)
+	if (MQTTAsync_connectFieldsTooLong(options, MQTTVersion))
 	{
 		rc = MQTTASYNC_BAD_STRUCTURE;
 		goto exit;
 	}
-	if (options->MQTTVersion >= MQTTVERSION_5 && options->cleansession != 0)
+	if (MQTTVersion >= MQTTVERSION_5 && options->struct_version < 6)
+	{
+		rc = MQTTASYNC_BAD_STRUCTURE;
+		goto exit;
+	}
+	if (MQTTVersion >= MQTTVERSION_5 && options->cleansession != 0)
 	{
 		rc = MQTTASYNC_BAD_MQTT_OPTION;
 		goto exit;
 	}
-	if (options->MQTTVersion < MQTTVERSION_5 && options->struct_version >= 6)
+	if (MQTTVersion < MQTTVERSION_5 && options->struct_version >= 6)
 	{
 		if (options->cleanstart != 0 || options->onFailure5 || options->onSuccess5 ||
 				options->connectProperties || options->willProperties)
@@ -662,6 +766,26 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 			rc = MQTTASYNC_BAD_MQTT_OPTION;
 			goto exit;
 		}
+	}
+
+	/* Hold the async mutex while the client's connect data is replaced, so that it can't be changed
+	 * by another call to connect, or while the send and receive threads are using it (#1539).
+	 * Don't lock it if we are being called from a callback, as it's held already. */
+	locked = MQTTAsync_lockUnlessHeld();
+
+	/* From a failure callback that MQTTAsync_destroy is calling: the client is about to be freed */
+	if (m->destroying)
+	{
+		rc = MQTTASYNC_FAILURE;
+		goto exit;
+	}
+
+	/* The send and receive threads use the connect data until a connect succeeds or fails, and the
+	 * SSL and proxy options are freed when they're replaced, so a second connect must not change it */
+	if (MQTTAsync_connectInProgress(m))
+	{
+		rc = MQTTASYNC_COMMAND_IGNORED;
+		goto exit;
 	}
 
 	m->connect.onSuccess = options->onSuccess;
@@ -674,13 +798,6 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	m->connect.context = options->context;
 	m->connectTimeout = options->connectTimeout;
 
-	/* don't lock async mutex if we are being called from a callback */
-	thread_id = Paho_thread_getid();
-	if (thread_id != sendThread_id && thread_id != receiveThread_id)
-	{
-		MQTTAsync_lock_mutex(mqttasync_mutex);
-		locked = 1;
-	}
 	MQTTAsync_tostop = 0;
 	if (sendThread_state != STARTING && sendThread_state != RUNNING)
 	{
@@ -692,13 +809,13 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 		receiveThread_state = STARTING;
 		Paho_thread_start(MQTTAsync_receiveThread, handle);
 	}
-	if (locked)
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
 
 	m->c->keepAliveInterval = m->c->savedKeepAliveInterval = options->keepAliveInterval;
 	setRetryLoopInterval(options->keepAliveInterval);
 	m->c->cleansession = options->cleansession;
 	m->c->maxInflightMessages = options->maxInflight;
+	m->c->serverReceiveMaximum = 65535; /* default, until/unless overridden by the CONNACK RECEIVE_MAXIMUM property */
+	m->c->incomingQoS1Count = 0;
 	if (options->struct_version >= 3)
 		m->c->MQTTVersion = options->MQTTVersion;
 	else
@@ -713,13 +830,10 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	{
 		m->c->net.httpHeaders = (const MQTTClient_nameValue *) options->httpHeaders;
 	}
-	if (options->struct_version >= 8)
-	{
-		if (options->httpProxy)
-			m->c->httpProxy = MQTTStrdup(options->httpProxy);
-		if (options->httpsProxy)
-			m->c->httpsProxy = MQTTStrdup(options->httpsProxy);
-	}
+	if ((rc = MQTTClientOptions_setProxies(m->c,
+			(options->struct_version >= 8) ? options->httpProxy : NULL,
+			(options->struct_version >= 8) ? options->httpsProxy : NULL)) != MQTTASYNC_SUCCESS)
+		goto exit;
 
 	if (m->c->will)
 	{
@@ -768,72 +882,20 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	}
 
 #if defined(OPENSSL)
-	if (m->c->sslopts)
-	{
-		if (m->c->sslopts->trustStore)
-			free((void*)m->c->sslopts->trustStore);
-		if (m->c->sslopts->keyStore)
-			free((void*)m->c->sslopts->keyStore);
-		if (m->c->sslopts->privateKey)
-			free((void*)m->c->sslopts->privateKey);
-		if (m->c->sslopts->privateKeyPassword)
-			free((void*)m->c->sslopts->privateKeyPassword);
-		if (m->c->sslopts->enabledCipherSuites)
-			free((void*)m->c->sslopts->enabledCipherSuites);
-		if (m->c->sslopts->struct_version >= 2)
-		{
-			if (m->c->sslopts->CApath)
-				free((void*)m->c->sslopts->CApath);
-		}
-		free((void*)m->c->sslopts);
-		m->c->sslopts = NULL;
-	}
-
 	if (options->struct_version != 0 && options->ssl)
 	{
-		if ((m->c->sslopts = malloc(sizeof(MQTTClient_SSLOptions))) == NULL)
-		{
-			rc = PAHO_MEMORY_ERROR;
+		MQTTClient_SSLOptions* sslopts = NULL;
+
+		/* MQTTAsync_SSLOptions has the same layout as MQTTClient_SSLOptions */
+		if ((rc = MQTTClientOptions_copySSL((const MQTTClient_SSLOptions*)options->ssl, &sslopts)) != MQTTASYNC_SUCCESS)
 			goto exit;
-		}
-		memset(m->c->sslopts, '\0', sizeof(MQTTClient_SSLOptions));
-		m->c->sslopts->struct_version = options->ssl->struct_version;
-		if (options->ssl->trustStore)
-			m->c->sslopts->trustStore = MQTTStrdup(options->ssl->trustStore);
-		if (options->ssl->keyStore)
-			m->c->sslopts->keyStore = MQTTStrdup(options->ssl->keyStore);
-		if (options->ssl->privateKey)
-			m->c->sslopts->privateKey = MQTTStrdup(options->ssl->privateKey);
-		if (options->ssl->privateKeyPassword)
-			m->c->sslopts->privateKeyPassword = MQTTStrdup(options->ssl->privateKeyPassword);
-		if (options->ssl->enabledCipherSuites)
-			m->c->sslopts->enabledCipherSuites = MQTTStrdup(options->ssl->enabledCipherSuites);
-		m->c->sslopts->enableServerCertAuth = options->ssl->enableServerCertAuth;
-		if (m->c->sslopts->struct_version >= 1)
-			m->c->sslopts->sslVersion = options->ssl->sslVersion;
-		if (m->c->sslopts->struct_version >= 2)
-		{
-			m->c->sslopts->verify = options->ssl->verify;
-			if (options->ssl->CApath)
-				m->c->sslopts->CApath = MQTTStrdup(options->ssl->CApath);
-		}
-		if (m->c->sslopts->struct_version >= 3)
-		{
-			m->c->sslopts->ssl_error_cb = options->ssl->ssl_error_cb;
-			m->c->sslopts->ssl_error_context = options->ssl->ssl_error_context;
-		}
-		if (m->c->sslopts->struct_version >= 4)
-		{
-			m->c->sslopts->ssl_psk_cb = options->ssl->ssl_psk_cb;
-			m->c->sslopts->ssl_psk_context = options->ssl->ssl_psk_context;
-			m->c->sslopts->disableDefaultTrustStore = options->ssl->disableDefaultTrustStore;
-		}
-		if (m->c->sslopts->struct_version >= 5)
-		{
-			if (options->ssl->protos)
-				m->c->sslopts->protos = (const unsigned char*)MQTTStrdup((const char*)options->ssl->protos);
-			m->c->sslopts->protos_len = options->ssl->protos_len;
-		}
+		MQTTClientOptions_freeSSL(m->c->sslopts);
+		m->c->sslopts = sslopts;
+	}
+	else
+	{
+		MQTTClientOptions_freeSSL(m->c->sslopts);
+		m->c->sslopts = NULL;
 	}
 #else
 	if (options->struct_version != 0 && options->ssl)
@@ -949,8 +1011,11 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	{
 		conn->command.onSuccess = options->onSuccess;
 		conn->command.onFailure = options->onFailure;
-		conn->command.onSuccess5 = options->onSuccess5;
-		conn->command.onFailure5 = options->onFailure5;
+		if (options->struct_version >= 6)
+		{
+			conn->command.onSuccess5 = options->onSuccess5;
+			conn->command.onFailure5 = options->onFailure5;
+		}
 		conn->command.context = options->context;
 	}
 	conn->command.type = CONNECT;
@@ -958,6 +1023,8 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	rc = MQTTAsync_addCommand(conn, sizeof(conn));
 
 exit:
+	if (locked)
+		MQTTAsync_unlock_mutex(mqttasync_mutex);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -965,11 +1032,12 @@ exit:
 
 int MQTTAsync_reconnect(MQTTAsync handle)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_FAILURE;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m->automaticReconnect)
 	{
@@ -994,6 +1062,8 @@ int MQTTAsync_reconnect(MQTTAsync handle)
 		memset(conn, '\0', sizeof(MQTTAsync_queuedCommand));
 		conn->client = m;
 		conn->command = m->connect;
+		/* work through the serverURIs from the first, as connect does - issue #1661 */
+		conn->command.details.conn.currentURI = 0;
 		/* make sure that the version attempts are restarted */
 		if (m->c->MQTTVersion == MQTTVERSION_DEFAULT)
 			conn->command.details.conn.MQTTVersion = 0;
@@ -1001,21 +1071,15 @@ int MQTTAsync_reconnect(MQTTAsync handle)
 	}
 
 exit:
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
 
 
-int MQTTAsync_inCallback()
-{
-	thread_id_type thread_id = Paho_thread_getid();
-	return thread_id == sendThread_id || thread_id == receiveThread_id;
-}
-
-
 int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, const int* qos, MQTTAsync_responseOptions* response)
 {
+	int locked = 0;
 	MQTTAsyncs* m = handle;
 	int i = 0, j = 0;
 	int rc = MQTTASYNC_SUCCESS;
@@ -1023,8 +1087,7 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 	int msgid = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m == NULL || m->c == NULL)
 		rc = MQTTASYNC_FAILURE;
 	else if (m->c->connected == 0)
@@ -1036,24 +1099,33 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 			rc = MQTTASYNC_BAD_UTF8_STRING;
 			break;
 		}
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTASYNC_BAD_STRUCTURE;
+			break;
+		}
 		if (qos[i] < 0 || qos[i] > 2)
 		{
 			rc = MQTTASYNC_BAD_QOS;
 			break;
 		}
 	}
+	if (rc == MQTTASYNC_SUCCESS && response && response->struct_version >= 1 &&
+			m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(&response->properties))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	if (rc != MQTTASYNC_SUCCESS)
 		; /* don't overwrite a previous error code */
 	else if ((msgid = MQTTAsync_assignMsgId(m)) == 0)
 		rc = MQTTASYNC_NO_MORE_MSGIDS;
-	else if (m->c->MQTTVersion >= MQTTVERSION_5 && count > 1 && (count != response->subscribeOptionsCount
-			&& response->subscribeOptionsCount != 0))
-		rc = MQTTASYNC_BAD_MQTT_OPTION;
 	else if (response)
 	{
 		if (m->c->MQTTVersion >= MQTTVERSION_5)
 		{
 			if (response->struct_version == 0 || response->onFailure || response->onSuccess)
+				rc = MQTTASYNC_BAD_MQTT_OPTION;
+			/* subscribeOptionsCount only exists in version 1 response options */
+			else if (count > 1 && (count != response->subscribeOptionsCount
+					&& response->subscribeOptionsCount != 0))
 				rc = MQTTASYNC_BAD_MQTT_OPTION;
 		}
 		else if (m->c->MQTTVersion < MQTTVERSION_5)
@@ -1078,8 +1150,11 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 	{
 		sub->command.onSuccess = response->onSuccess;
 		sub->command.onFailure = response->onFailure;
-		sub->command.onSuccess5 = response->onSuccess5;
-		sub->command.onFailure5 = response->onFailure5;
+		if (response->struct_version >= 1)
+		{
+			sub->command.onSuccess5 = response->onSuccess5;
+			sub->command.onFailure5 = response->onFailure5;
+		}
 		sub->command.context = response->context;
 		response->token = sub->command.token;
 		if (m->c->MQTTVersion >= MQTTVERSION_5)
@@ -1165,8 +1240,7 @@ int MQTTAsync_subscribeMany(MQTTAsync handle, int count, char* const* topic, con
 	}
 
 exit:
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1184,6 +1258,7 @@ int MQTTAsync_subscribe(MQTTAsync handle, const char* topic, int qos, MQTTAsync_
 
 int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, MQTTAsync_responseOptions* response)
 {
+	int locked = 0;
 	MQTTAsyncs* m = handle;
 	int i = 0;
 	int rc = MQTTASYNC_SUCCESS;
@@ -1191,8 +1266,7 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 	int msgid = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m == NULL || m->c == NULL)
 		rc = MQTTASYNC_FAILURE;
 	else if (m->c->connected == 0)
@@ -1204,7 +1278,15 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 			rc = MQTTASYNC_BAD_UTF8_STRING;
 			break;
 		}
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTASYNC_BAD_STRUCTURE;
+			break;
+		}
 	}
+	if (rc == MQTTASYNC_SUCCESS && response && response->struct_version >= 1 &&
+			m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(&response->properties))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	if (rc != MQTTASYNC_SUCCESS)
 		; /* don't overwrite a previous error code */
 	else if ((msgid = MQTTAsync_assignMsgId(m)) == 0)
@@ -1239,8 +1321,11 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 	{
 		unsub->command.onSuccess = response->onSuccess;
 		unsub->command.onFailure = response->onFailure;
-		unsub->command.onSuccess5 = response->onSuccess5;
-		unsub->command.onFailure5 = response->onFailure5;
+		if (response->struct_version >= 1)
+		{
+			unsub->command.onSuccess5 = response->onSuccess5;
+			unsub->command.onFailure5 = response->onFailure5;
+		}
 		unsub->command.context = response->context;
 		response->token = unsub->command.token;
 		if (m->c->MQTTVersion >= MQTTVERSION_5)
@@ -1257,8 +1342,7 @@ int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* const* topic, M
 	rc = MQTTAsync_addCommand(unsub, sizeof(unsub));
 
 exit:
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1274,17 +1358,18 @@ int MQTTAsync_unsubscribe(MQTTAsync handle, const char* topic, MQTTAsync_respons
 }
 
 
-int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen, const void* payload,
-							 int qos, int retained, MQTTAsync_responseOptions* response)
+/* props are the MQTT 5 properties for the PUBLISH, which can be NULL */
+static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int payloadlen, const void* payload,
+							 int qos, int retained, MQTTAsync_responseOptions* response, const MQTTProperties* props)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 	MQTTAsync_queuedCommand* pub;
 	int msgid = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m == NULL || m->c == NULL)
 		rc = MQTTASYNC_FAILURE;
 	else if (m->c->connected == 0)
@@ -1302,8 +1387,16 @@ int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen
 
 	if (!UTF8_validateString(destinationName))
 		rc = MQTTASYNC_BAD_UTF8_STRING;
+	else if (strlen(destinationName) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTASYNC_BAD_STRUCTURE;
+	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	else if (qos < 0 || qos > 2)
 		rc = MQTTASYNC_BAD_QOS;
+	else if (payloadlen < 0)
+		rc = MQTTASYNC_FAILURE;
+	else if (payload == NULL && payloadlen > 0)
+		rc = MQTTASYNC_NULL_PARAMETER;
 	else if (qos > 0 && (msgid = MQTTAsync_assignMsgId(m)) == 0)
 		rc = MQTTASYNC_NO_MORE_MSGIDS;
 	else if (m->createOptions &&
@@ -1341,13 +1434,16 @@ int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen
 	{
 		pub->command.onSuccess = response->onSuccess;
 		pub->command.onFailure = response->onFailure;
-		pub->command.onSuccess5 = response->onSuccess5;
-		pub->command.onFailure5 = response->onFailure5;
+		if (response->struct_version >= 1)
+		{
+			pub->command.onSuccess5 = response->onSuccess5;
+			pub->command.onFailure5 = response->onFailure5;
+		}
 		pub->command.context = response->context;
 		response->token = pub->command.token;
-		if (m->c->MQTTVersion >= MQTTVERSION_5)
-			pub->command.properties = MQTTProperties_copy(&response->properties);
 	}
+	if (m->c->MQTTVersion >= MQTTVERSION_5 && props)
+		pub->command.properties = MQTTProperties_copy(props);
 	if ((pub->command.details.pub.destinationName = MQTTStrdup(destinationName)) == NULL)
 	{
 		free(pub);
@@ -1355,23 +1451,38 @@ int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen
 		goto exit;
 	}
 	pub->command.details.pub.payloadlen = payloadlen;
-	if ((pub->command.details.pub.payload = malloc(payloadlen)) == NULL)
+	/* an empty payload stays NULL: the caller's may be NULL, which memcpy doesn't allow
+	 * even for a length of 0, and malloc(0) may return NULL */
+	if (payloadlen > 0)
 	{
-		free(pub->command.details.pub.destinationName);
-		free(pub);
-		rc = PAHO_MEMORY_ERROR;
-		goto exit;
+		if ((pub->command.details.pub.payload = malloc(payloadlen)) == NULL)
+		{
+			free(pub->command.details.pub.destinationName);
+			free(pub);
+			rc = PAHO_MEMORY_ERROR;
+			goto exit;
+		}
+		memcpy(pub->command.details.pub.payload, payload, payloadlen);
 	}
-	memcpy(pub->command.details.pub.payload, payload, payloadlen);
 	pub->command.details.pub.qos = qos;
 	pub->command.details.pub.retained = retained;
 	rc = MQTTAsync_addCommand(pub, sizeof(pub));
 
 exit:
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
+}
+
+
+int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen, const void* payload,
+							 int qos, int retained, MQTTAsync_responseOptions* response)
+{
+	const MQTTProperties* props = NULL;
+
+	if (response && response->struct_version >= 1)
+		props = &response->properties;
+	return MQTTAsync_send1(handle, destinationName, payloadlen, payload, qos, retained, response, props);
 }
 
 
@@ -1379,7 +1490,7 @@ int MQTTAsync_sendMessage(MQTTAsync handle, const char* destinationName, const M
 													 MQTTAsync_responseOptions* response)
 {
 	int rc = MQTTASYNC_SUCCESS;
-	MQTTAsyncs* m = handle;
+	const MQTTProperties* props = NULL;
 
 	FUNC_ENTRY;
 	if (message == NULL)
@@ -1394,11 +1505,15 @@ int MQTTAsync_sendMessage(MQTTAsync handle, const char* destinationName, const M
 		goto exit;
 	}
 
-	if (m->c->MQTTVersion >= MQTTVERSION_5 && response)
-		response->properties = message->properties;
+	/* Use the message properties, without copying them into the caller's response options,
+	 * which may be a version 0 structure without properties, or be used for other calls */
+	if (message->struct_version >= 1)
+		props = &message->properties;
+	else if (response && response->struct_version >= 1)
+		props = &response->properties;
 
-	rc = MQTTAsync_send(handle, destinationName, message->payloadlen, message->payload,
-								message->qos, message->retained, response);
+	rc = MQTTAsync_send1(handle, destinationName, message->payloadlen, message->payload,
+								message->qos, message->retained, response, props);
 exit:
 	FUNC_EXIT_RC(rc);
 	return rc;
@@ -1407,17 +1522,18 @@ exit:
 
 int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* options)
 {
+	int locked = 0;
 	int rc = 0;
 
 	FUNC_ENTRY;
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (options != NULL && (strncmp(options->struct_id, "MQTD", 4) != 0 || options->struct_version < 0 || options->struct_version > 1))
+		rc = MQTTASYNC_BAD_STRUCTURE;
+	else if (options != NULL && options->struct_version >= 1 && !MQTTProperties_lengthsValid(&options->properties))
 		rc = MQTTASYNC_BAD_STRUCTURE;
 	else
 		rc = MQTTAsync_disconnect1(handle, options, 0);
-	if (!MQTTAsync_inCallback())
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1425,14 +1541,15 @@ int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* op
 
 int MQTTAsync_isConnected(MQTTAsync handle)
 {
+	int locked = 0;
 	MQTTAsyncs* m = handle;
 	int rc = 0;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	if (m && m->c)
 		rc = m->c->connected;
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1440,12 +1557,13 @@ int MQTTAsync_isConnected(MQTTAsync handle)
 
 int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token dt)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 	ListElement* current = NULL;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 	{
@@ -1455,13 +1573,17 @@ int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token dt)
 
 	/* First check unprocessed commands */
 	current = NULL;
+	MQTTAsync_lock_mutex(mqttcommand_mutex);
 	while (ListNextElement(MQTTAsync_commands, &current))
 	{
 		MQTTAsync_queuedCommand* cmd = (MQTTAsync_queuedCommand*)(current->content);
 
 		if (cmd->client == m && cmd->command.token == dt)
-			goto exit;
+			break;
 	}
+	MQTTAsync_unlock_mutex(mqttcommand_mutex);
+	if (current)
+		goto exit;
 
 	/* Now check the inflight messages */
 	if (m->c && m->c->outboundMsgs->count > 0)
@@ -1477,7 +1599,7 @@ int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token dt)
 	rc = MQTTASYNC_TRUE; /* Can't find it, so it must be complete */
 
 exit:
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1489,29 +1611,35 @@ int MQTTAsync_waitForCompletion(MQTTAsync handle, MQTTAsync_token dt, unsigned l
 	START_TIME_TYPE start = MQTTTime_start_clock();
 	ELAPSED_TIME_TYPE elapsed = 0L;
 	MQTTAsyncs* m = handle;
+	int locked = 0;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c == NULL)
 	{
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+		MQTTAsync_unlockIfLocked(locked);
 		rc = MQTTASYNC_FAILURE;
 		goto exit;
 	}
 	if (m->c->connected == 0)
 	{
-		MQTTAsync_unlock_mutex(mqttasync_mutex);
+		MQTTAsync_unlockIfLocked(locked);
 		rc = MQTTASYNC_DISCONNECTED;
 		goto exit;
 	}
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 
 	if (MQTTAsync_isComplete(handle, dt) == 1)
 	{
 		rc = MQTTASYNC_SUCCESS; /* well we couldn't find it */
 		goto exit;
 	}
+
+	/* Called from a callback, this thread holds mqttasync_mutex, which the send and receive
+	 * threads need to complete the operation, so waiting can't help */
+	if (!locked)
+		goto exit;
 
 	elapsed = MQTTTime_elapsed(start);
 	while (elapsed < timeout && rc == MQTTASYNC_FAILURE)
@@ -1533,13 +1661,14 @@ exit:
 
 int MQTTAsync_getPendingTokens(MQTTAsync handle, MQTTAsync_token **tokens)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 	ListElement* current = NULL;
 	int count = 0;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 	MQTTAsync_lock_mutex(mqttcommand_mutex);
 	*tokens = NULL;
 
@@ -1593,7 +1722,7 @@ int MQTTAsync_getPendingTokens(MQTTAsync handle, MQTTAsync_token **tokens)
 
 exit:
 	MQTTAsync_unlock_mutex(mqttcommand_mutex);
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1604,11 +1733,12 @@ int MQTTAsync_setCallbacks(MQTTAsync handle, void* context,
 									MQTTAsync_messageArrived* ma,
 									MQTTAsync_deliveryComplete* dc)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || ma == NULL || m->c == NULL || m->c->connect_state != NOT_IN_PROGRESS)
 		rc = MQTTASYNC_FAILURE;
@@ -1620,7 +1750,7 @@ int MQTTAsync_setCallbacks(MQTTAsync handle, void* context,
 		m->dc = dc;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1628,11 +1758,12 @@ int MQTTAsync_setCallbacks(MQTTAsync handle, void* context,
 int MQTTAsync_setConnectionLostCallback(MQTTAsync handle, void* context,
 										MQTTAsync_connectionLost* cl)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != 0)
 		rc = MQTTASYNC_FAILURE;
@@ -1642,7 +1773,7 @@ int MQTTAsync_setConnectionLostCallback(MQTTAsync handle, void* context,
 		m->cl = cl;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1651,11 +1782,12 @@ int MQTTAsync_setConnectionLostCallback(MQTTAsync handle, void* context,
 int MQTTAsync_setMessageArrivedCallback(MQTTAsync handle, void* context,
 										MQTTAsync_messageArrived* ma)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || ma == NULL || m->c->connect_state != 0)
 		rc = MQTTASYNC_FAILURE;
@@ -1665,7 +1797,7 @@ int MQTTAsync_setMessageArrivedCallback(MQTTAsync handle, void* context,
 		m->ma = ma;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1673,11 +1805,12 @@ int MQTTAsync_setMessageArrivedCallback(MQTTAsync handle, void* context,
 int MQTTAsync_setDeliveryCompleteCallback(MQTTAsync handle, void* context,
 										  MQTTAsync_deliveryComplete* dc)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != 0)
 		rc = MQTTASYNC_FAILURE;
@@ -1687,7 +1820,7 @@ int MQTTAsync_setDeliveryCompleteCallback(MQTTAsync handle, void* context,
 		m->dc = dc;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1695,11 +1828,12 @@ int MQTTAsync_setDeliveryCompleteCallback(MQTTAsync handle, void* context,
 
 int MQTTAsync_setDisconnected(MQTTAsync handle, void* context, MQTTAsync_disconnected* disconnected)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != NOT_IN_PROGRESS)
 		rc = MQTTASYNC_FAILURE;
@@ -1709,7 +1843,7 @@ int MQTTAsync_setDisconnected(MQTTAsync handle, void* context, MQTTAsync_disconn
 		m->disconnected = disconnected;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1717,11 +1851,12 @@ int MQTTAsync_setDisconnected(MQTTAsync handle, void* context, MQTTAsync_disconn
 
 int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsync_connected* connected)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL || m->c->connect_state != NOT_IN_PROGRESS)
 		rc = MQTTASYNC_FAILURE;
@@ -1731,7 +1866,7 @@ int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsync_connected*
 		m->connected = connected;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1739,11 +1874,12 @@ int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsync_connected*
 
 int MQTTAsync_setUpdateConnectOptions(MQTTAsync handle, void* context, MQTTAsync_updateConnectOptions* updateOptions)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 		rc = MQTTASYNC_FAILURE;
@@ -1753,7 +1889,7 @@ int MQTTAsync_setUpdateConnectOptions(MQTTAsync handle, void* context, MQTTAsync
 		m->updateConnectOptions = updateOptions;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1762,11 +1898,12 @@ int MQTTAsync_setUpdateConnectOptions(MQTTAsync handle, void* context, MQTTAsync
 #if !defined(NO_PERSISTENCE)
 int MQTTAsync_setBeforePersistenceWrite(MQTTAsync handle, void* context, MQTTPersistence_beforeWrite* co)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 		rc = MQTTASYNC_FAILURE;
@@ -1776,7 +1913,7 @@ int MQTTAsync_setBeforePersistenceWrite(MQTTAsync handle, void* context, MQTTPer
 		m->c->beforeWrite_context = context;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1784,11 +1921,12 @@ int MQTTAsync_setBeforePersistenceWrite(MQTTAsync handle, void* context, MQTTPer
 
 int MQTTAsync_setAfterPersistenceRead(MQTTAsync handle, void* context, MQTTPersistence_afterRead* co)
 {
+	int locked = 0;
 	int rc = MQTTASYNC_SUCCESS;
 	MQTTAsyncs* m = handle;
 
 	FUNC_ENTRY;
-	MQTTAsync_lock_mutex(mqttasync_mutex);
+	locked = MQTTAsync_lockUnlessHeld();
 
 	if (m == NULL)
 		rc = MQTTASYNC_FAILURE;
@@ -1798,7 +1936,7 @@ int MQTTAsync_setAfterPersistenceRead(MQTTAsync handle, void* context, MQTTPersi
 		m->c->afterRead_context = context;
 	}
 
-	MQTTAsync_unlock_mutex(mqttasync_mutex);
+	MQTTAsync_unlockIfLocked(locked);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1811,9 +1949,22 @@ void MQTTAsync_setTraceLevel(enum MQTTASYNC_TRACE_LEVELS level)
 }
 
 
+static MQTTAsync_traceCallback* trace_callback = NULL;
+
+/* The trace callback has a different type from the Log one, so it mustn't be called through a Log_traceCallback pointer */
+static void MQTTAsync_traceCallbackAdapter(enum LOG_LEVELS level, const char* message)
+{
+	MQTTAsync_traceCallback* callback = trace_callback;
+
+	if (callback)
+		(*callback)((enum MQTTASYNC_TRACE_LEVELS)level, (char*)message); /* message points to a static, writable buffer */
+}
+
+
 void MQTTAsync_setTraceCallback(MQTTAsync_traceCallback* callback)
 {
-	Log_setTraceCallback((Log_traceCallback*)callback);
+	trace_callback = callback;
+	Log_setTraceCallback(callback ? MQTTAsync_traceCallbackAdapter : NULL);
 }
 
 

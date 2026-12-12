@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
  *    Ian Craggs - async client updates
@@ -18,6 +25,8 @@
  *    Ian Craggs - issue #217
  *    Ian Craggs - fix for issue #186
  *    Ian Craggs - remove StackTrace print debugging calls
+ *    Ian Craggs - fail a read when no buffer can be allocated for it
+ *    Ian Craggs - call the write continue callback without the socket mutex, like write complete - security report #1307
  *******************************************************************************/
 
 /**
@@ -278,7 +287,7 @@ error:
 
 #endif /* _WIN32 */
 
-static SOCKET sockfd[2];
+static SOCKET sockfd[2] = {INVALID_SOCKET, INVALID_SOCKET};
 
 int Socket_pair()
 {
@@ -286,15 +295,48 @@ int Socket_pair()
 
 	FUNC_ENTRY;
 	if ((rc = socketpair(AF_LOCAL, SOCK_STREAM, 0, sockfd)) == 0) /* 0 if successful */
-		rc = Socket_addSocket(sockfd[0]);
+	{
+		/* so that Socket_interrupt can't block if the interrupt bytes aren't being read */
+		if ((rc = Socket_setnonblocking(sockfd[1])) == 0)
+			rc = Socket_addSocket(sockfd[0]);
+	}
+	else
+		sockfd[0] = sockfd[1] = INVALID_SOCKET;
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
 
+/**
+ * Close both ends of the interrupt socket pair, so that they aren't leaked when
+ * Socket_outInitialize creates a new pair (issue #1705).
+ */
+static void Socket_closePair(void)
+{
+	int i;
+
+	FUNC_ENTRY;
+	for (i = 0; i < 2; ++i)
+	{
+		if (sockfd[i] != INVALID_SOCKET)
+		{
+#if defined(_WIN32)
+			closesocket(sockfd[i]);
+#else
+			close(sockfd[i]);
+#endif
+			sockfd[i] = INVALID_SOCKET;
+		}
+	}
+	FUNC_EXIT;
+}
+
 int Socket_interrupt()
 {
+	int rc = SOCKET_ERROR;
+
 	FUNC_ENTRY;
-	int rc = send(sockfd[1], "\0", 1, 0);
+	if (sockfd[1] != INVALID_SOCKET) /* the pair is closed by Socket_outTerminate */
+		rc = send(sockfd[1], "\0", 1, 0);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -347,6 +389,7 @@ void Socket_outInitialize(void)
 void Socket_outTerminate(void)
 {
 	FUNC_ENTRY;
+	Socket_closePair();
 	ListFree(mod_s.connect_pending);
 	ListFree(mod_s.write_pending);
 #if defined(USE_SELECT)
@@ -379,6 +422,7 @@ int Socket_addSocket(SOCKET newSd)
 	int rc = 0;
 
 	FUNC_ENTRY;
+	Paho_thread_lock_mutex(socket_mutex);
 	if (ListFindItem(mod_s.clientsds, &newSd, intcompare) == NULL) /* make sure we don't add the same socket twice */
 	{
 		if (mod_s.clientsds->count >= FD_SETSIZE)
@@ -413,6 +457,7 @@ int Socket_addSocket(SOCKET newSd)
 		Log(LOG_ERROR, -1, "addSocket: socket %d already in the list", newSd);
 
 exit:
+	Paho_thread_unlock_mutex(socket_mutex);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -443,50 +488,34 @@ static int cmpsockfds(const void *p1, const void *p2)
 int Socket_addSocket(SOCKET newSd)
 {
 	int rc = 0;
+	void* newPtr = NULL;
 
 	FUNC_ENTRY;
 	Paho_thread_lock_mutex(socket_mutex);
-	mod_s.nfds++;
+	/* On failure, leave the existing arrays (which hold the live sockets) and nfds untouched,
+	 * so that they stay consistent with each other. */
 	if (mod_s.fds_read)
-	{
-		void* newPtr = realloc(mod_s.fds_read, mod_s.nfds * sizeof(mod_s.fds_read[0]));
-		if (newPtr == NULL)
-		{
-			free(mod_s.fds_read);
-			mod_s.fds_read = NULL;
-		}
-		else
-		{
-			mod_s.fds_read = newPtr;
-		}
-	}
+		newPtr = realloc(mod_s.fds_read, (mod_s.nfds + 1) * sizeof(mod_s.fds_read[0]));
 	else
-		mod_s.fds_read = malloc(mod_s.nfds * sizeof(mod_s.fds_read[0]));
-	if (!mod_s.fds_read)
+		newPtr = malloc((mod_s.nfds + 1) * sizeof(mod_s.fds_read[0]));
+	if (newPtr == NULL)
 	{
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
+	mod_s.fds_read = newPtr;
 	if (mod_s.fds_write)
-	{
-		void* newPtr = realloc(mod_s.fds_write, mod_s.nfds * sizeof(mod_s.fds_write[0]));
-		if (newPtr == NULL)
-		{
-			free(mod_s.fds_write);
-			mod_s.fds_write = NULL;
-		}
-		else
-		{
-			mod_s.fds_write = newPtr;
-		}
-	}
+		newPtr = realloc(mod_s.fds_write, (mod_s.nfds + 1) * sizeof(mod_s.fds_write[0]));
 	else
-		mod_s.fds_write = malloc(mod_s.nfds * sizeof(mod_s.fds_write[0]));
-	if (!mod_s.fds_write)
+		newPtr = malloc((mod_s.nfds + 1) * sizeof(mod_s.fds_write[0]));
+	if (newPtr == NULL)
 	{
+		/* fds_read now has room for one more entry, which is harmless */
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
+	mod_s.fds_write = newPtr;
+	mod_s.nfds++;
 
 	mod_s.fds_read[mod_s.nfds - 1].fd = newSd;
 	mod_s.fds_write[mod_s.nfds - 1].fd = newSd;
@@ -528,7 +557,9 @@ int isReady(int socket, fd_set* read_set, fd_set* write_set)
 	int rc = 1;
 
 	FUNC_ENTRY;
-	if  (ListFindItem(mod_s.connect_pending, &socket, intcompare) && FD_ISSET(socket, write_set))
+	if (socket == sockfd[0]) /* don't return the interrupting socket */
+		rc = 0;
+	else if  (ListFindItem(mod_s.connect_pending, &socket, intcompare) && FD_ISSET(socket, write_set))
 		ListRemoveItem(mod_s.connect_pending, &socket, intcompare);
 	else
 		rc = FD_ISSET(socket, read_set) && FD_ISSET(socket, write_set) && Socket_noPendingWrites(socket);
@@ -554,8 +585,11 @@ int isReady(int index)
 	else if ((mod_s.saved.fds_read[index].revents & POLLHUP) || (mod_s.saved.fds_read[index].revents & POLLNVAL))
 		; /* signal work to be done if there is an error on the socket */
 	else if  (ListFindItem(mod_s.connect_pending, socket, intcompare) &&
-			(mod_s.saved.fds_write[index].revents & POLLOUT))
-		ListRemoveItem(mod_s.connect_pending, socket, intcompare);
+			((mod_s.saved.fds_write[index].revents | mod_s.saved.fds_read[index].revents) & POLLOUT))
+	{
+		ListRemoveItem(mod_s.connect_pending, socket, intcompare); /* POLLOUT from either poll: see Socket_getReadySocket */
+		Log(TRACE_PROTOCOL, -1, "Socket %d is writeable, continuing connect", *socket);
+	}
 	else
 		rc = (mod_s.saved.fds_read[index].revents & POLLIN) &&
 			 (mod_s.saved.fds_write[index].revents & POLLOUT) &&
@@ -566,6 +600,7 @@ int isReady(int index)
 }
 #endif
 
+#if !defined(USE_SELECT)
 /**
  * Check whether the socket indicated by the index is in the
  * TCP connect pending state.
@@ -578,14 +613,12 @@ int isConnectPending(int index)
 	SOCKET* socket = &mod_s.saved.fds_write[index].fd;
 
 	FUNC_ENTRY;
-	if (ListFindItem(mod_s.connect_pending, socket, intcompare))
-		Log(TRACE_PROTOCOL, -1, "TCP connect is pending for socket %d, POLLOUT %d",
-			*socket, (mod_s.saved.fds_write[index].revents & POLLOUT));
-	if (ListFindItem(mod_s.connect_pending, socket, intcompare))
+	if (ListFindItem(mod_s.connect_pending, socket, intcompare) != NULL)
 		rc = 1;
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
+#endif
 
 
 #if defined(USE_SELECT)
@@ -597,7 +630,7 @@ int isConnectPending(int index)
  *  @param rc a value other than 0 indicates an error of the returned socket
  *  @return the socket next ready, or 0 if none is ready
  */
-SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* rc)
+SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* rc, int* interrupted)
 {
 	SOCKET sock = 0;
 	*rc = 0;
@@ -642,6 +675,12 @@ SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* 
 			sock = 0;
 			goto exit; /* no work to do */
 		}
+
+		/* clear interrupt socket - make sure it is unset */
+		{
+			static char dbuf[1];
+			/*int irc = */recv(sockfd[0], dbuf, 1, 0);
+		}
 		/* Prevent performance issue by unlocking the socket_mutex while waiting for a ready socket. */
 		Paho_thread_unlock_mutex(mutex);
 		*rc = select(maxfdp1_saved, &(mod_s.rset), &pwset, NULL, &timeout_tv);
@@ -652,6 +691,17 @@ SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* 
 			goto exit;
 		}
 		Log(TRACE_MAX, -1, "Return code %d from read select", *rc);
+
+		/* check interrupt socket to see if we were interrupted */
+		{
+			static char dbuf[1];
+			int irc = recv(sockfd[0], dbuf, 1, 0);
+			if (irc > 0)
+			{
+				*interrupted = 1;
+				Log(TRACE_MINIMUM, -1, "Select was interrupted, rc %d", irc);
+			}
+		}
 
 		if (Socket_continueWrites(&pwset, &sock, mutex) == SOCKET_ERROR)
 		{
@@ -732,10 +782,10 @@ SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* 
 	if (mod_s.saved.cur_fd == -1)
 	{
 		int rc1 = 0;
+		int pending_writes = 0;
 
 		if (mod_s.nfds != mod_s.saved.nfds)
 		{
-			mod_s.saved.nfds = mod_s.nfds;
 			if (mod_s.nfds == 0)
 			{
 				if (mod_s.saved.fds_read)
@@ -743,46 +793,34 @@ SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* 
 					free(mod_s.saved.fds_read);
 					mod_s.saved.fds_read = NULL;
 				}
-			}
-			else if (mod_s.saved.fds_read)
-			{
-				void* newPtr = realloc(mod_s.saved.fds_read, mod_s.nfds * sizeof(struct pollfd));
-				if (newPtr == NULL)
-				{
-					free(mod_s.saved.fds_read);
-					mod_s.saved.fds_read = NULL;
-				}
-				else
-				{
-					mod_s.saved.fds_read = newPtr;
-				}
-			}
-			else
-				mod_s.saved.fds_read = malloc(mod_s.nfds * sizeof(struct pollfd));
-
-			if (mod_s.nfds == 0)
-			{
 				if (mod_s.saved.fds_write)
 				{
 					free(mod_s.saved.fds_write);
 					mod_s.saved.fds_write = NULL;
 				}
 			}
-			else if (mod_s.saved.fds_write)
+			else
 			{
-				void* newPtr = realloc(mod_s.saved.fds_write, mod_s.nfds * sizeof(struct pollfd));
+				/* Only update saved.nfds once both saved arrays are big enough. On failure keep the
+				 * existing arrays and report no ready socket; the resize is retried on the next call. */
+				void* newPtr = mod_s.saved.fds_read ? realloc(mod_s.saved.fds_read, mod_s.nfds * sizeof(struct pollfd))
+				                                    : malloc(mod_s.nfds * sizeof(struct pollfd));
 				if (newPtr == NULL)
 				{
-					free(mod_s.saved.fds_write);
-					mod_s.saved.fds_write = NULL;
+					Log(LOG_ERROR, -1, "Failed to allocate saved poll array");
+					goto exit;
 				}
-				else
+				mod_s.saved.fds_read = newPtr;
+				newPtr = mod_s.saved.fds_write ? realloc(mod_s.saved.fds_write, mod_s.nfds * sizeof(struct pollfd))
+				                               : malloc(mod_s.nfds * sizeof(struct pollfd));
+				if (newPtr == NULL)
 				{
-					mod_s.saved.fds_write = newPtr;
+					Log(LOG_ERROR, -1, "Failed to allocate saved poll array");
+					goto exit;
 				}
+				mod_s.saved.fds_write = newPtr;
 			}
-			else
-				mod_s.saved.fds_write = malloc(mod_s.nfds * sizeof(struct pollfd));
+			mod_s.saved.nfds = mod_s.nfds;
 		}
 		if (mod_s.fds_read == NULL)
 			mod_s.saved.fds_read = NULL;
@@ -806,20 +844,33 @@ SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* 
 			*rc = SOCKET_ERROR;
 			goto exit;
 		}
-		/* if there is a writeable socket in the connecting state then set the timeout for the
-		 * next poll to 0 or a low value, so we can handle the connect immediately */
+		/* A non-blocking TCP connect completes when its socket becomes writeable, so also wait
+		 * for POLLOUT on sockets in the connecting state. The poll below then returns as soon as
+		 * the connect completes or fails, and otherwise blocks for the normal timeout, rather than
+		 * this thread spinning for as long as the connect is pending (up to connectTimeout when
+		 * the network drops the SYN).
+		 * Likewise wait for POLLOUT on sockets with an incomplete write, so that the write is
+		 * continued as soon as there is room, rather than once each timeout, as the select
+		 * version does with pending_wset.
+		 * fds_read and fds_write are sorted the same way, so an index names the same socket in
+		 * both. Only this cycle's copy is changed: once isReady() sees the connect complete, the
+		 * socket leaves connect_pending and POLLOUT is no longer requested, and the same when
+		 * the write is complete and the socket leaves write_pending. */
 		mod_s.saved.cur_fd = 0;
 		while (mod_s.saved.cur_fd != -1)
 		{
 			if (isConnectPending(mod_s.saved.cur_fd))
 			{
-				Log(TRACE_MINIMUM, -1, "Socket %d is connecting, reducing timeout from %d, no of sockets %d\n",
-					mod_s.saved.cur_fd, timeout_ms, mod_s.saved.nfds);
-
-				/* Will this result in excessive CPU use if the TCP connect is taking a long time,
-				 * such as on a satellite link? We could use a backoff algorithm if it turns out to be true */
-				timeout_ms = 0;
-				break;
+				Log(TRACE_MAXIMUM, -1, "Socket %d is connecting, waiting for it to become writeable, no of sockets %d",
+					mod_s.saved.fds_read[mod_s.saved.cur_fd].fd, mod_s.saved.nfds);
+				mod_s.saved.fds_read[mod_s.saved.cur_fd].events |= POLLOUT;
+			}
+			else if (!Socket_noPendingWrites(mod_s.saved.fds_read[mod_s.saved.cur_fd].fd))
+			{
+				Log(TRACE_MAXIMUM, -1, "Socket %d has an incomplete write, waiting for it to become writeable",
+					mod_s.saved.fds_read[mod_s.saved.cur_fd].fd);
+				mod_s.saved.fds_read[mod_s.saved.cur_fd].events |= POLLOUT;
+				pending_writes = 1;
 			}
 			mod_s.saved.cur_fd = (mod_s.saved.cur_fd == mod_s.saved.nfds - 1) ? -1 : mod_s.saved.cur_fd + 1;
 		}
@@ -848,6 +899,18 @@ SOCKET Socket_getReadySocket(int more_work, int timeout, mutex_type mutex, int* 
 			{
 				*interrupted = 1;
 				Log(TRACE_MINIMUM, -1, "Poll was interrupted, rc %d", irc);
+			}
+		}
+
+		/* continue any incomplete writes which the poll found can now continue */
+		if (pending_writes && *rc > 0)
+		{
+			int rc2 = poll(mod_s.saved.fds_write, mod_s.saved.nfds, 0);
+
+			if (rc2 > 0 && Socket_continueWrites(&sock, mutex) == SOCKET_ERROR)
+			{
+				*rc = SOCKET_ERROR;
+				goto exit;
 			}
 		}
 
@@ -937,7 +1000,11 @@ char *Socket_getdata(SOCKET socket, size_t bytes, size_t* actual_len, int *rc)
 		goto exit;
 	}
 
-	buf = SocketBuffer_getQueuedData(socket, bytes, actual_len);
+	if ((buf = SocketBuffer_getQueuedData(socket, bytes, actual_len)) == NULL)
+	{
+		*rc = SOCKET_ERROR; /* no buffer for the data */
+		goto exit;
+	}
 
 	if ((*rc = recv(socket, buf + (*actual_len), (int)(bytes - (*actual_len)), 0)) == SOCKET_ERROR)
 	{
@@ -1120,6 +1187,8 @@ int Socket_putdatas(SOCKET socket, char* buf0, size_t buf0len, PacketBuffers buf
 #if defined(USE_SELECT)
 			FD_SET(socket, &(mod_s.pending_wset));
 #endif
+			/* wake up any poll or select in progress, so it waits for this socket to be writeable */
+			Socket_interrupt();
 			rc = TCPSOCKET_INTERRUPTED;
 		}
 	}
@@ -1130,29 +1199,52 @@ exit:
 
 
 /**
- *  Add a socket to the pending write list, so that it is checked for writing in select.  This is used
- *  in connect processing when the TCP connect is incomplete, as we need to check the socket for both
- *  ready to read and write states.
+ *  Wait for a socket to become writeable during connect processing.  This is used when the TCP
+ *  connect is incomplete, and when the TLS handshake is waiting to write (SSL_ERROR_WANT_WRITE),
+ *  as then we need to check the socket for both ready to read and write states.
+ *  The socket is added to the connect pending list, so that Socket_getReadySocket waits for it to
+ *  become writeable, and returns it when it is, so the connect can be continued.
  *  @param socket the socket to add
  */
 void Socket_addPendingWrite(SOCKET socket)
 {
+	FUNC_ENTRY;
+	Paho_thread_lock_mutex(socket_mutex);
+	if (ListFindItem(mod_s.connect_pending, &socket, intcompare) == NULL)
+	{
+		SOCKET* pnewSd = (SOCKET*)malloc(sizeof(SOCKET));
+
+		if (pnewSd)
+		{
+			*pnewSd = socket;
+			if (!ListAppend(mod_s.connect_pending, pnewSd, sizeof(SOCKET)))
+				free(pnewSd);
+		}
+	}
 #if defined(USE_SELECT)
 	FD_SET(socket, &(mod_s.pending_wset));
 #endif
+	Paho_thread_unlock_mutex(socket_mutex);
+	Socket_interrupt(); /* so that a poll or select already in progress includes the socket */
+	FUNC_EXIT;
 }
 
 
 /**
- *  Clear a socket from the pending write list - if one was added with Socket_addPendingWrite
+ *  Stop waiting for a socket to become writeable - if it was added with Socket_addPendingWrite
  *  @param socket the socket to remove
  */
 void Socket_clearPendingWrite(SOCKET socket)
 {
+	FUNC_ENTRY;
+	Paho_thread_lock_mutex(socket_mutex);
+	ListRemoveItem(mod_s.connect_pending, &socket, intcompare);
 #if defined(USE_SELECT)
 	if (FD_ISSET(socket, &(mod_s.pending_wset)))
 		FD_CLR(socket, &(mod_s.pending_wset));
 #endif
+	Paho_thread_unlock_mutex(socket_mutex);
+	FUNC_EXIT;
 }
 
 
@@ -1195,6 +1287,7 @@ int Socket_close(SOCKET socket)
 	int rc = 0;
 
 	FUNC_ENTRY;
+	Paho_thread_lock_mutex(socket_mutex);
 	Socket_close_only(socket);
 	FD_CLR(socket, &(mod_s.rset_saved));
 	if (FD_ISSET(socket, &(mod_s.pending_wset)))
@@ -1226,6 +1319,7 @@ int Socket_close(SOCKET socket)
 		Log(TRACE_MAX, -1, "Reset max fdp1 to %d", mod_s.maxfdp1);
 	}
 exit:
+	Paho_thread_unlock_mutex(socket_mutex);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1268,19 +1362,10 @@ int Socket_close(SOCKET socket)
 				/* shift array to remove the socket in question */
 				memmove(fd, fd + 1, (mod_s.nfds - (fd - mod_s.fds_read)) * sizeof(mod_s.fds_read[0]));
 			}
-	    void* newPtr = realloc(mod_s.fds_read, sizeof(mod_s.fds_read[0]) * mod_s.nfds);
-		  if (newPtr == NULL)
-		  {
-		    free(mod_s.fds_read);
-		  	mod_s.fds_read = NULL;
-
-				rc = PAHO_MEMORY_ERROR;
-				goto exit;
-		  }
-		  else
-		  {
-		    mod_s.fds_read = newPtr;
-		  }
+			/* shrinking the array: if that fails, the existing (larger) array is still valid */
+			void* newPtr = realloc(mod_s.fds_read, sizeof(mod_s.fds_read[0]) * mod_s.nfds);
+			if (newPtr != NULL)
+				mod_s.fds_read = newPtr;
 		}
 		Log(TRACE_MIN, -1, "Removed socket %d", socket);
 	}
@@ -1304,19 +1389,10 @@ int Socket_close(SOCKET socket)
 				/* shift array to remove the socket in question */
 				memmove(fd, fd + 1, (mod_s.nfds - (fd - mod_s.fds_write)) * sizeof(mod_s.fds_write[0]));
 			}
+			/* shrinking the array: if that fails, the existing (larger) array is still valid */
 			void* newPtr = realloc(mod_s.fds_write, sizeof(mod_s.fds_write[0]) * mod_s.nfds);
-			if (newPtr == NULL)
-			{
-				free(mod_s.fds_write);
-				mod_s.fds_write = NULL;
-
-				rc = PAHO_MEMORY_ERROR;
-				goto exit;
-			}
-			else
-			{
+			if (newPtr != NULL)
 				mod_s.fds_write = newPtr;
-			}
 		}
 		Log(TRACE_MIN, -1, "Removed socket %d", socket);
 	}
@@ -1519,7 +1595,7 @@ int Socket_new(const char* addr, size_t addr_len, int port, SOCKET* sock)
 						rc = PAHO_MEMORY_ERROR;
 						goto exit;
 					}
-					Log(TRACE_MIN, 15, "Connect pending");
+					Log(TRACE_PROTOCOL, -1, "TCP connect is pending for socket %d", *sock);
 					Socket_interrupt();
 				}
 			}
@@ -1587,7 +1663,6 @@ int Socket_unix_new(const char* addr, size_t addr_len, SOCKET* sock)
 		}
 	}
 
-exit:
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -1755,6 +1830,7 @@ int Socket_continueWrites(SOCKET* sock, mutex_type mutex)
 {
 	int rc1 = 0;
 	ListElement* curpending = mod_s.write_pending->first;
+	int next_socket = -1;
 
 	FUNC_ENTRY;
 	while (curpending && curpending->content)
@@ -1770,7 +1846,8 @@ int Socket_continueWrites(SOCKET* sock, mutex_type mutex)
 		/* find the socket in the fds structure */
 		fd = bsearch(&socket, mod_s.saved.fds_write, (size_t)mod_s.saved.nfds, sizeof(mod_s.saved.fds_write[0]), cmpsockfds);
 
-		if ((fd->revents & POLLOUT) && ((rc = Socket_continueWrite(socket)) != 0))
+		/* a socket whose write became pending after the poll isn't in the saved set */
+		if (fd && (fd->revents & POLLOUT) && ((rc = Socket_continueWrite(socket)) != 0))
 #endif
 		{
 			if (!SocketBuffer_writeComplete(socket))
@@ -1790,16 +1867,30 @@ int Socket_continueWrites(SOCKET* sock, mutex_type mutex)
 
 			if (writecomplete)
 			{
+				/* the callback takes the client library's mutex, which is locked before this one elsewhere */
+				next_socket = (curpending && curpending->content) ? *(int*)(curpending->content) : -1;
 				Paho_thread_unlock_mutex(mutex);
 				(*writecomplete)(socket, rc);
 				Paho_thread_lock_mutex(mutex);
+				/* other threads may have changed the list meanwhile, so find the next socket again */
+				curpending = (next_socket == -1) ? NULL : ListFindItem(mod_s.write_pending, &next_socket, intcompare);
 			}
 		}
 		else
+		{
 			ListNextElement(mod_s.write_pending, &curpending);
 
-		if (writecontinue && rc == 0)
-			(*writecontinue)(socket);
+			if (writecontinue && rc == 0)
+			{
+				/* as for writecomplete. The callback finds the client in the client library's list,
+				 * which is only safe with that library's mutex (security report #1307) */
+				next_socket = (curpending && curpending->content) ? *(int*)(curpending->content) : -1;
+				Paho_thread_unlock_mutex(mutex);
+				(*writecontinue)(socket);
+				Paho_thread_lock_mutex(mutex);
+				curpending = (next_socket == -1) ? NULL : ListFindItem(mod_s.write_pending, &next_socket, intcompare);
+			}
+		}
 
 		if (rc == SOCKET_ERROR)
 		{

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2024 IBM Corp.
+ * Copyright (c) 2009, 2026 IBM Corp., Ian Craggs
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,12 +10,20 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - big endian Linux reversed definition
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - MQTT_MAX_FIELD_LENGTH - issue #1746
  *******************************************************************************/
 
 #if !defined(MQTTPACKET_H)
@@ -204,7 +212,6 @@ typedef struct
 	int payloadlen;	/**< payload length */
 	int MQTTVersion;  /**< the version of MQTT */
 	MQTTProperties properties; /**< MQTT 5.0 properties.  Not used for MQTT < 5.0 */
-	uint8_t mask[4]; /**< the websockets mask the payload is masked with, if any */
 } Publish;
 
 
@@ -235,6 +242,9 @@ void writeInt(char** pptr, int anInt);
 void writeUTF(char** pptr, const char* string);
 void writeData(char** pptr, const void* data, int datalen);
 
+/** The longest string or binary field that a packet can carry: its 2-byte length can't describe more */
+#define MQTT_MAX_FIELD_LENGTH 65535
+
 const char* MQTTPacket_name(int ptype);
 
 void* MQTTPacket_Factory(int MQTTVersion, networkHandles* net, int* error);
@@ -258,14 +268,12 @@ int MQTTPacket_send_pubrec(int MQTTVersion, int msgid, networkHandles* net, cons
 int MQTTPacket_send_pubrel(int MQTTVersion, int msgid, int dup, networkHandles* net, const char* clientID);
 int MQTTPacket_send_pubcomp(int MQTTVersion, int msgid, networkHandles* net, const char* clientID);
 
-void MQTTPacket_free_packet(MQTTPacket* pack);
-
 void writeInt4(char** pptr, unsigned int anInt);
 unsigned int readInt4(char** pptr);
 void writeMQTTLenString(char** pptr, MQTTLenString lenstring);
 int MQTTLenStringRead(MQTTLenString* lenstring, char** pptr, char* enddata);
 int MQTTPacket_VBIlen(int rem_len);
-int MQTTPacket_decodeBuf(char* buf, unsigned int* value);
+int MQTTPacket_decodeBuf(char* buf, char* enddata, unsigned int* value);
 
 #include "MQTTPacketOut.h"
 

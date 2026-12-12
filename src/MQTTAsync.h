@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation
  *    Ian Craggs, Allan Stockdill-Mander - SSL connections
@@ -21,6 +28,11 @@
  *    Ian Craggs - binary password
  *    Ian Craggs - remove const on eyecatchers #168
  *    Ian Craggs - MQTT 5.0
+ *    Ian Craggs - document the subscribe success data for a SUBACK of the wrong length, issue #1744
+ *    Ian Craggs - document that a connect is ignored while another is in progress
+ *    Ian Craggs - document the payload checks of MQTTAsync_send - issue #1766
+ *    Ian Craggs - document API calls in callbacks, and in destroy's failure callbacks - issues #1750, #1751
+ *    Ian Craggs - document MQTTASYNC_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /********************************************************************/
@@ -33,7 +45,7 @@
  *
  * @brief An Asynchronous MQTT client library for C.
  *
- * Version 1.3.16
+ * Version 1.3.17
  *
  * An MQTT client application connects to MQTT-capable servers.
  * A typical client is responsible for collecting information from a telemetry
@@ -151,7 +163,8 @@
 #define MQTTASYNC_TOPICNAME_TRUNCATED -7
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
- * and version number.
+ * and version number, or a string or binary field, such as a topic, client ID, user name,
+ * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
  */
 #define MQTTASYNC_BAD_STRUCTURE -8
 /**
@@ -199,8 +212,9 @@
 #define MQTTASYNC_0_LEN_WILL_TOPIC -17
 /*
  * Return code: connect or disconnect command ignored because there is already a connect or disconnect
- * command at the head of the list waiting to be processed. Use the onSuccess/onFailure callbacks to wait
- * for the previous connect or disconnect command to be complete.
+ * command at the head of the list waiting to be processed, or a connect ignored because a connect is
+ * in progress. Use the onSuccess/onFailure callbacks to wait for the previous connect or disconnect
+ * command to be complete.
  */
 #define MQTTASYNC_COMMAND_IGNORED -18
  /*
@@ -583,7 +597,9 @@ typedef struct
 		 * Also for subscribeMany, if only 1 subscription was requested. */
 		int qos;
 		/** For subscribeMany, if more than one subscription was requested,
-		 * the list of granted QoSs of the subscriptions returned by the server. */
+		 * the list of granted QoSs of the subscriptions returned by the server,
+		 * one for each subscription requested, in the same order. If the server
+		 * returns a different number, onFailure is called instead of onSuccess. */
 		int* qosList;
 		/** For publish, the message being sent to the server. */
 		struct
@@ -614,11 +630,14 @@ typedef struct
 	/** A union of the different values that can be returned for subscribe, unsubscribe and publish. */
 	union
 	{
-		/** For subscribeMany, the list of reasonCodes returned by the server. */
+		/** For subscribeMany, the list of reasonCodes returned by the server, one for
+		 * each subscription requested. If the server returns a different number,
+		 * onFailure5 is called instead of onSuccess5. */
 		struct
 		{
 			int reasonCodeCount; /**< the number of reason codes in the reasonCodes array */
-			enum MQTTReasonCodes* reasonCodes; /**< an array of reasonCodes */
+			enum MQTTReasonCodes* reasonCodes; /**< an array of reasonCodes, if reasonCodeCount > 1, otherwise NULL:
+			                                        the one reason code is in reasonCode */
 		} sub;
 		/** For publish, the message being sent to the server. */
 		struct
@@ -896,7 +915,9 @@ LIBMQTT_API int MQTTAsync_setConnected(MQTTAsync handle, void* context, MQTTAsyn
 
 /**
  * Reconnects a client with the previously used connect options.  Connect
- * must have previously been called for this to work.
+ * must have previously been called for this to work.  If the connect options
+ * included a list of serverURIs, they are tried in order from the first, as they
+ * are by MQTTAsync_connect().
  * @param handle A valid client handle from a successful call to
  * MQTTAsync_create().
  * @return ::MQTTASYNC_SUCCESS if the callbacks were correctly set,
@@ -966,9 +987,9 @@ typedef struct
 	/** The eyecatcher for this structure.  must be MQCO. */
 	char struct_id[4];
 	/** The version number of this structure.  Must be 0, 1, 2 or 3
-	 * 0 means no MQTTVersion
-	 * 1 means no allowDisconnectedSendAtAnyTime, deleteOldestMessages, restoreMessages
-	 * 2 means no persistQoS0
+	 * version 1 adds MQTTVersion
+	 * version 2 adds allowDisconnectedSendAtAnyTime, deleteOldestMessages, restoreMessages
+	 * version 3 adds persistQoS0
 	 */
 	int struct_version;
 	/** Whether to allow messages to be sent when the client library is not connected. */
@@ -1001,9 +1022,9 @@ typedef struct
 	int persistQoS0;
 } MQTTAsync_createOptions;
 
-#define MQTTAsync_createOptions_initializer  { {'M', 'Q', 'C', 'O'}, 2, 0, 100, MQTTVERSION_DEFAULT, 0, 0, 1, 1}
+#define MQTTAsync_createOptions_initializer  { {'M', 'Q', 'C', 'O'}, 3, 0, 100, MQTTVERSION_DEFAULT, 0, 0, 1, 1}
 
-#define MQTTAsync_createOptions_initializer5 { {'M', 'Q', 'C', 'O'}, 2, 0, 100, MQTTVERSION_5, 0, 0, 1, 1}
+#define MQTTAsync_createOptions_initializer5 { {'M', 'Q', 'C', 'O'}, 3, 0, 100, MQTTVERSION_5, 0, 0, 1, 1}
 
 
 LIBMQTT_API int MQTTAsync_createWithOptions(MQTTAsync* handle, const char* serverURI, const char* clientId,
@@ -1167,7 +1188,8 @@ typedef struct
 	/**
 	 * The protocol-lists must be in wire-format, which is defined as a vector of non-empty, 8-bit length-prefixed, byte strings.
 	 * The length-prefix byte is not included in the length. Each string is limited to 255 bytes. A byte-string length of 0 is invalid.
-	 * A truncated byte-string is invalid.
+	 * A truncated byte-string is invalid. The whole vector must not be longer than 65535 bytes (RFC 7301).
+	 * The vector is copied on connect, which fails with MQTTASYNC_BAD_STRUCTURE if the vector is not valid.
 	 * Check documentation for SSL_CTX_set_alpn_protos
 	 * Exists only if struct_version >= 5
 	 */
@@ -1248,7 +1270,14 @@ typedef struct
 	  */
 	int cleansession;
 	/**
-      * This controls how many messages can be in-flight simultaneously.
+      * This controls how many QoS > 0 messages can be in-flight simultaneously.
+      *
+      * For MQTT 5.0, this becomes the ::MQTTPROPERTY_CODE_RECEIVE_MAXIMUM
+      * property and is sent with the CONNECT packet. The Server Receive
+      * Maximum is sent from the server and is independent of this value.
+      *
+      * For MQTT 3.1.1, this controls both outbound and inbound maximum
+      * number of concurrent QoS 1 and 2 messages.
 	  */
 	int maxInflight;
 	/**
@@ -1313,11 +1342,18 @@ typedef struct
       * which the client will connect. Each string takes the form <i>protocol://host:port</i>.
       * <i>protocol</i> must be <i>tcp</i>, <i>ssl</i>, <i>tls</i>, <i>ws</i> or <i>wss</i>.
       * The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library
-      * is linked with.
+      * is linked with. MQTTAsync_connect() returns ::MQTTASYNC_BAD_PROTOCOL if a protocol isn't
+      * supported, and ::MQTTASYNC_NULL_PARAMETER if a TLS URI is given without #ssl.
+      * Each server is connected to with the transport of its own protocol.
       * For <i>host</i>, you can
       * specify either an IP address or a domain name. For instance, to connect to
       * a server running on the local machines with the default MQTT port, specify
       * <i>tcp://localhost:1883</i>.
+      *
+      * The servers are tried in order, from the first, until a connection succeeds.
+      * If an established connection is lost, the servers after the one it was to are tried.
+      * A reconnect, whether by MQTTAsync_reconnect() or automatic reconnect, tries them
+      * all again from the first.
       */
 	char* const* serverURIs;
 	/**
@@ -1417,6 +1453,9 @@ NULL, NULL, NULL, NULL, 0, NULL, MQTTVERSION_5, 0, 1, 60, {0, NULL}, 1, NULL, NU
   * @param options A pointer to a valid MQTTAsync_connectOptions
   * structure.
   * @return ::MQTTASYNC_SUCCESS if the client connect request was accepted.
+  * ::MQTTASYNC_COMMAND_IGNORED if a connect is already in progress, from when it is
+  * accepted until its onSuccess or onFailure callback is called, in which case the
+  * options of this call are not used. A connect can be made from those callbacks.
   * If the client was unable to connect to the server, an error code is
   * returned via the onFailure callback, if set.
   * Error codes greater than 0 are returned by the MQTT protocol:<br><br>
@@ -1434,7 +1473,8 @@ typedef struct
 {
 	/** The eyecatcher for this structure. Must be MQTD. */
 	char struct_id[4];
-	/** The version number of this structure.  Must be 0 or 1.  0 signifies no V5 properties */
+	/** The version number of this structure.  Must be 0 or 1.  0 signifies no V5 properties
+	 * or reason code.  onSuccess5 and onFailure5 are used with either version. */
 	int struct_version;
 	/**
       * The client delays disconnection for up to this time (in
@@ -1593,13 +1633,16 @@ LIBMQTT_API int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* con
   * @param handle A valid client handle from a successful call to
   * MQTTAsync_create().
   * @param destinationName The topic associated with this message.
-  * @param payloadlen The length of the payload in bytes.
-  * @param payload A pointer to the byte array payload of the message.
+  * @param payloadlen The length of the payload in bytes. It can be 0, for an empty message.
+  * @param payload A pointer to the byte array payload of the message. It can be NULL if
+  * payloadlen is 0.
   * @param qos The @ref qos of the message.
   * @param retained The retained flag for the message.
   * @param response A pointer to an ::MQTTAsync_responseOptions structure. Used to set callback functions.
   * This is optional and can be set to NULL.
   * @return ::MQTTASYNC_SUCCESS if the message is accepted for publication.
+  * ::MQTTASYNC_NULL_PARAMETER if payload is NULL and payloadlen is not 0, and
+  * ::MQTTASYNC_FAILURE if payloadlen is negative.
   * An error code is returned if there was a problem accepting the message.
   */
 LIBMQTT_API int MQTTAsync_send(MQTTAsync handle, const char* destinationName, int payloadlen, const void* payload, int qos,
@@ -1616,7 +1659,8 @@ LIBMQTT_API int MQTTAsync_send(MQTTAsync handle, const char* destinationName, in
   * MQTTAsync_create().
   * @param destinationName The topic associated with this message.
   * @param msg A pointer to a valid MQTTAsync_message structure containing
-  * the payload and attributes of the message to be published.
+  * the payload and attributes of the message to be published. The payload
+  * is checked as for MQTTAsync_send().
   * @param response A pointer to an ::MQTTAsync_responseOptions structure. Used to set callback functions.
   * @return ::MQTTASYNC_SUCCESS if the message is accepted for publication.
   * An error code is returned if there was a problem accepting the message.
@@ -1666,7 +1710,8 @@ LIBMQTT_API int MQTTAsync_isComplete(MQTTAsync handle, MQTTAsync_token token);
  * @param token An ::MQTTAsync_token associated with a request.
  * @param timeout the maximum time to wait for completion, in milliseconds
  * @return ::MQTTASYNC_SUCCESS if the request has been completed in the time allocated,
- *  ::MQTTASYNC_FAILURE or ::MQTTASYNC_DISCONNECTED if not.
+ *  ::MQTTASYNC_FAILURE or ::MQTTASYNC_DISCONNECTED if not.  Called within a callback,
+ *  it doesn't wait, and returns ::MQTTASYNC_FAILURE if the request hasn't completed yet.
  */
 LIBMQTT_API int MQTTAsync_waitForCompletion(MQTTAsync handle, MQTTAsync_token token, unsigned long timeout);
 
@@ -1705,7 +1750,10 @@ LIBMQTT_API void* MQTTAsync_malloc(size_t size);
 /**
   * This function frees the memory allocated to an MQTT client (see
   * MQTTAsync_create()). It should be called when the client is no longer
-  * required.
+  * required.  Requests that are still outstanding fail with
+  * ::MQTTASYNC_OPERATION_INCOMPLETE, and their onFailure or onFailure5 callbacks
+  * are called before this function returns.  A new request made from one of
+  * these callbacks, such as a reconnect, fails, as the client is being destroyed.
   * @param handle A pointer to the handle referring to the ::MQTTAsync
   * structure to be freed.
   */
@@ -1786,11 +1834,12 @@ LIBMQTT_API const char* MQTTAsync_strerror(int code);
   * can be written as a chain of callback functions.
   *
   * @page callbacks Callbacks
-  * Any function from this API may be used within a callback.  It is not advisable to
-  * use ::MQTTAsync_waitForCompletion within a callback, however, as it is the only
-  * API call that may take some time to complete, which may cause unpredictable
-  * behaviour.  All the other API calls are intended to complete quickly, starting
-  * a request in the background, with success or failure notified by other callbacks.
+  * Any function from this API may be used within a callback, except MQTTAsync_create() and
+  * MQTTAsync_destroy().  ::MQTTAsync_waitForCompletion can't wait within a callback, as the
+  * request can't complete until the callback has returned: it returns ::MQTTASYNC_FAILURE at once
+  * unless the request has completed already.  All the other API calls are intended to complete
+  * quickly, starting a request in the background, with success or failure notified by other
+  * callbacks.
   *
   * If no callbacks are assigned, this will include the message arrived callback.
   * This could be done if the application is a pure publisher, and does

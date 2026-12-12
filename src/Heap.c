@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2024 IBM Corp.
+ * Copyright (c) 2009, 2026 IBM Corp., Ian Craggs
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,10 +10,19 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - use tree data structure instead of list
  *    Ian Craggs - change roundup to Heap_roundup to avoid macro name clash on MacOSX
+ *    Comtea04 - don't lose track of a block when myrealloc() fails
+ *    Ian Craggs - refuse sizes which overflow when rounded up, and allocate on realloc of NULL
  *******************************************************************************/
 
 /**
@@ -81,6 +90,12 @@ typedef struct
 static Tree heap;	/**< Tree that holds the allocation records */
 static const char *errmsg = "Memory allocation error";
 
+/** The size of the rounding up of Heap_roundup */
+#define HEAP_ROUNDUP_SIZE (4*sizeof(int))
+
+/** The largest size which can be rounded up, and have the eyecatchers added, without overflowing */
+#define HEAP_MAX_SIZE (SIZE_MAX - HEAP_ROUNDUP_SIZE - 2*sizeof(eyecatcherType))
+
 
 static size_t Heap_roundup(size_t size);
 static int ptrCompare(void* a, void* b, int value);
@@ -99,7 +114,7 @@ static void HeapScan(enum LOG_LEVELS log_level);
  */
 static size_t Heap_roundup(size_t size)
 {
-	static int multsize = 4*sizeof(int);
+	static size_t multsize = HEAP_ROUNDUP_SIZE;
 
 	if (size % multsize != 0)
 		size += multsize - (size % multsize);
@@ -164,6 +179,12 @@ void* mymalloc(char* file, int line, size_t size)
 	size_t filenamelen = strlen(file)+1;
 	void* rc = NULL;
 
+	if (size > HEAP_MAX_SIZE)
+	{
+		/* rounding it up and adding the eyecatchers would overflow, and allocate a small block */
+		Log(LOG_ERROR, 13, "Allocation of %" PRIuMAX " bytes at file %s line %d is too large", (uintmax_t)size, file, line);
+		return NULL;
+	}
 	Paho_thread_lock_mutex(heap_mutex);
 	size = Heap_roundup(size);
 	if ((s = malloc(sizeof(storageElement))) == NULL)
@@ -323,8 +344,21 @@ void *myrealloc(char* file, int line, void* p, size_t size)
 {
 	void* rc = NULL;
 	storageElement* s = NULL;
+	Node* e = NULL;
+	size_t oldspace = 0;
 
+	if (p == NULL) /* as realloc does */
+		return mymalloc(file, line, size);
+	if (size > HEAP_MAX_SIZE)
+	{
+		/* rounding it up and adding the eyecatchers would overflow, and allocate a small block.
+		 * The block is unchanged, and still owned by the caller, as when realloc fails */
+		Log(LOG_ERROR, 13, "Reallocation to %" PRIuMAX " bytes at file %s line %d is too large", (uintmax_t)size, file, line);
+		return NULL;
+	}
 	Paho_thread_lock_mutex(heap_mutex);
+	if ((e = TreeFind(&heap, ((eyecatcherType*)p)-1)) != NULL)
+		oldspace = e->size;
 	s = TreeRemoveKey(&heap, ((eyecatcherType*)p)-1);
 	if (s == NULL)
 		Log(LOG_ERROR, 13, "Failed to reallocate heap item at file %s line %d", file, line);
@@ -342,6 +376,9 @@ void *myrealloc(char* file, int line, void* p, size_t size)
 		if (newPtr == NULL)
 		{
 			Log(LOG_ERROR, 13, errmsg);
+			/* the original block is unchanged and still owned by the caller, so keep tracking it */
+			state.current_size -= size - s->size;
+			TreeAdd(&heap, s, oldspace);
 			goto exit;
 		}
 		s->ptr = newPtr;
@@ -349,16 +386,21 @@ void *myrealloc(char* file, int line, void* p, size_t size)
 		*(eyecatcherType*)(s->ptr) = eyecatcher; /* start eyecatcher */
 		*(eyecatcherType*)(((char*)(s->ptr)) + (sizeof(eyecatcherType) + size)) = eyecatcher; /* end eyecatcher */
 		s->size = size;
-		space -= strlen(s->file);
+		size_t oldfilelen = strlen(s->file);
 		newPtr = realloc(s->file, filenamelen);
 		if (newPtr == NULL)
 		{
+			/* the block has already been reallocated (and may have moved), so it must still be
+			 * returned to the caller; just keep the previous file name */
 			Log(LOG_ERROR, 13, errmsg);
-			goto exit;
 		}
-		s->file = newPtr;
-		space += filenamelen;
-		strcpy(s->file, file);
+		else
+		{
+			space -= oldfilelen;
+			s->file = newPtr;
+			space += filenamelen;
+			strcpy(s->file, file);
+		}
 		s->line = line;
 		rc = s->ptr;
 		TreeAdd(&heap, s, space);

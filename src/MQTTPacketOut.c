@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2024 IBM Corp. and Ian Craggs
+ * Copyright (c) 2009, 2026 IBM Corp. and Ian Craggs
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
@@ -17,6 +24,8 @@
  *    Rong Xiang, Ian Craggs - C++ compatibility
  *    Ian Craggs - binary password and will payload
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - free all the properties when a SUBACK or UNSUBACK is rejected, found by fuzzing
+ *    Ian Craggs - don't send a field longer than 65535 bytes - issue #1746
  *******************************************************************************/
 
 /**
@@ -51,10 +60,43 @@ int MQTTPacket_send_connect(Clients* client, int MQTTVersion,
 	char *buf, *ptr;
 	Connect packet;
 	int rc = SOCKET_ERROR, len;
+	MQTTProperties localConnectProperties = MQTTProperties_initializer;
 
 	FUNC_ENTRY;
 	packet.header.byte = 0;
 	packet.header.bits.type = CONNECT;
+
+	if (MQTTVersion >= MQTTVERSION_5)
+	{
+		/* Advertise our own RECEIVE_MAXIMUM (limiting inbound QoS > 0 publishes from the server),
+		 * unless the caller has already set one explicitly. Work on a local copy so that repeated
+		 * calls (e.g. on reconnect) don't keep appending the property to the caller's properties. */
+		localConnectProperties = MQTTProperties_copy(connectProperties);
+		if (client->maxInflightMessages != 65535 && /* the default is 65535 if not present */
+			!MQTTProperties_hasProperty(&localConnectProperties, MQTTPROPERTY_CODE_RECEIVE_MAXIMUM))
+		{
+			MQTTProperty prop;
+
+			prop.identifier = MQTTPROPERTY_CODE_RECEIVE_MAXIMUM;
+			prop.value.integer2 = (unsigned short)client->maxInflightMessages;
+			if (MQTTProperties_add(&localConnectProperties, &prop) != 0)
+				goto exit_nofree;
+		}
+		connectProperties = &localConnectProperties;
+	}
+
+	/* a field longer than its 2-byte length can describe would corrupt the packet */
+	if (strlen(client->clientID) > MQTT_MAX_FIELD_LENGTH ||
+		(client->will && (strlen(client->will->topic) > MQTT_MAX_FIELD_LENGTH ||
+			client->will->payloadlen < 0 || client->will->payloadlen > MQTT_MAX_FIELD_LENGTH)) ||
+		(client->username && strlen(client->username) > MQTT_MAX_FIELD_LENGTH) ||
+		(client->password && (client->passwordlen < 0 || client->passwordlen > MQTT_MAX_FIELD_LENGTH)) ||
+		(MQTTVersion >= MQTTVERSION_5 && (!MQTTProperties_lengthsValid(connectProperties) ||
+			(client->will && !MQTTProperties_lengthsValid(willProperties)))))
+	{
+		Log(LOG_ERROR, -1, "A connect field is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		goto exit_nofree;
+	}
 
 	len = ((MQTTVersion == MQTTVERSION_3_1) ? 12 : 10) + (int)strlen(client->clientID)+2;
 	if (client->will)
@@ -126,6 +168,8 @@ exit:
 	if (rc != TCPSOCKET_INTERRUPTED)
 		free(buf);
 exit_nofree:
+	if (MQTTVersion >= MQTTVERSION_5)
+		MQTTProperties_free(&localConnectProperties);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }
@@ -148,6 +192,7 @@ void* MQTTPacket_connack(int MQTTVersion, unsigned char aHeader, char* data, siz
 	FUNC_ENTRY;
 	if ((pack = malloc(sizeof(Connack))) == NULL)
 		goto exit;
+	memset(pack, 0, sizeof(Connack));
 	pack->MQTTVersion = MQTTVersion;
 	pack->header.byte = aHeader;
 	if (datalen < 2) /* enough data for connect flags and reason code? */
@@ -243,9 +288,25 @@ int MQTTPacket_send_subscribe(List* topics, List* qoss, MQTTSubscribe_options* o
 
 	datalen = 2 + topics->count * 3; /* utf length + char qos == 3 */
 	while (ListNextElement(topics, &elem))
-		datalen += (int)strlen((char*)(elem->content));
+	{
+		size_t topiclen = strlen((char*)(elem->content));
+
+		if (topiclen > MQTT_MAX_FIELD_LENGTH) /* would corrupt the packet */
+		{
+			Log(LOG_ERROR, -1, "A topic filter is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
+		datalen += (int)topiclen;
+	}
 	if (client->MQTTVersion >= MQTTVERSION_5)
+	{
+		if (!MQTTProperties_lengthsValid(props))
+		{
+			Log(LOG_ERROR, -1, "A property value is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
 		datalen += MQTTProperties_len(props);
+	}
 
 	ptr = data = malloc(datalen);
 	if (ptr == NULL)
@@ -299,6 +360,7 @@ void* MQTTPacket_suback(int MQTTVersion, unsigned char aHeader, char* data, size
 	FUNC_ENTRY;
 	if ((pack = malloc(sizeof(Suback))) == NULL)
 		goto exit;
+	memset(pack, 0, sizeof(Suback));
 	pack->MQTTVersion = MQTTVersion;
 	pack->header.byte = aHeader;
 	if (enddata - curdata < 2)  /* Is there enough data to read the msgid? */
@@ -329,10 +391,9 @@ void* MQTTPacket_suback(int MQTTVersion, unsigned char aHeader, char* data, size
 		newint = malloc(sizeof(unsigned int));
 		if (newint == NULL)
 		{
-			if (pack->properties.array)
-				free(pack->properties.array);
-			if (pack)
-				free(pack);
+			MQTTProperties_free(&pack->properties);
+			ListFree(pack->qoss);
+			free(pack);
 			pack = NULL; /* signal protocol error */
 			goto exit;
 		}
@@ -341,8 +402,7 @@ void* MQTTPacket_suback(int MQTTVersion, unsigned char aHeader, char* data, size
 	}
 	if (pack->qoss->count == 0)
 	{
-		if (pack->properties.array)
-			free(pack->properties.array);
+		MQTTProperties_free(&pack->properties);
 		ListFree(pack->qoss);
 		free(pack);
 		pack = NULL;
@@ -378,9 +438,25 @@ int MQTTPacket_send_unsubscribe(List* topics, MQTTProperties* props, int msgid, 
 
 	datalen = 2 + topics->count * 2; /* utf length == 2 */
 	while (ListNextElement(topics, &elem))
-		datalen += (int)strlen((char*)(elem->content));
+	{
+		size_t topiclen = strlen((char*)(elem->content));
+
+		if (topiclen > MQTT_MAX_FIELD_LENGTH) /* would corrupt the packet */
+		{
+			Log(LOG_ERROR, -1, "A topic filter is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
+		datalen += (int)topiclen;
+	}
 	if (client->MQTTVersion >= MQTTVERSION_5)
+	{
+		if (!MQTTProperties_lengthsValid(props))
+		{
+			Log(LOG_ERROR, -1, "A property value is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+			goto exit;
+		}
 		datalen += MQTTProperties_len(props);
+	}
 	ptr = data = malloc(datalen);
 	if (ptr == NULL)
 		goto exit;
@@ -420,6 +496,7 @@ void* MQTTPacket_unsuback(int MQTTVersion, unsigned char aHeader, char* data, si
 	FUNC_ENTRY;
 	if ((pack = malloc(sizeof(Unsuback))) == NULL)
 		goto exit;
+	memset(pack, 0, sizeof(Unsuback));
 	pack->MQTTVersion = MQTTVersion;
 	pack->header.byte = aHeader;
 	if (enddata - curdata < 2)  /* Is there enough data? */
@@ -450,10 +527,9 @@ void* MQTTPacket_unsuback(int MQTTVersion, unsigned char aHeader, char* data, si
 			newrc = malloc(sizeof(enum MQTTReasonCodes));
 			if (newrc == NULL)
 			{
-				if (pack->properties.array)
-					free(pack->properties.array);
-				if (pack)
-					free(pack);
+				MQTTProperties_free(&pack->properties);
+				ListFree(pack->reasonCodes);
+				free(pack);
 				pack = NULL; /* signal protocol error */
 				goto exit;
 			}
@@ -463,10 +539,8 @@ void* MQTTPacket_unsuback(int MQTTVersion, unsigned char aHeader, char* data, si
 		if (pack->reasonCodes->count == 0)
 		{
 			ListFree(pack->reasonCodes);
-			if (pack->properties.array)
-				free(pack->properties.array);
-			if (pack)
-				free(pack);
+			MQTTProperties_free(&pack->properties);
+			free(pack);
 			pack = NULL;
 		}
 	}

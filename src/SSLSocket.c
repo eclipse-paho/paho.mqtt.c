@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs, Allan Stockdill-Mander - initial implementation
  *    Ian Craggs - fix for bug #409702
@@ -18,6 +25,9 @@
  *    Ian Craggs - fix for bug #480363, issue 13
  *    Ian Craggs - SNI support
  *    Ian Craggs - fix for issues #155, #160
+ *    Ian Craggs - allocate the ex-data index once, and for SSL_CTX objects - issue #1729
+ *    Ian Craggs - report a failed SSL_CTX_new() as a failure, from the report in PR #1726
+ *    Ian Craggs - fail a read when no buffer can be allocated for it
  *******************************************************************************/
 
 /**
@@ -27,8 +37,6 @@
  */
 
 #if defined(OPENSSL)
-#include "Heap.h"
-
 #include "SocketBuffer.h"
 #include "MQTTClient.h"
 #include "MQTTProtocolOut.h"
@@ -37,13 +45,13 @@
 #include "StackTrace.h"
 #include "Socket.h"
 
-#include "Heap.h"
-
 #include <string.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
 #include <openssl/crypto.h>
 #include <openssl/x509v3.h>
+
+#include "Heap.h" /* must always be the last header as malloc, free are redefined */
 
 extern Sockets mod_s;
 
@@ -77,8 +85,8 @@ static int handle_openssl_init = 1;
 static ssl_mutex_type* sslLocks = NULL;
 static ssl_mutex_type sslCoreMutex;
 
-/* Used to store MQTTClient_SSLOptions for TLS-PSK callback */
-static int tls_ex_index_ssl_opts;
+/* Used to store MQTTClient_SSLOptions for TLS-PSK callback. -1 until it is allocated */
+static int tls_ex_index_ssl_opts = -1;
 
 #if defined(_WIN32)
 #define iov_len len
@@ -100,22 +108,30 @@ static int SSLSocket_error(char* aString, SSL* ssl, SOCKET sock, int rc, int (*c
     int error;
 
     FUNC_ENTRY;
+    /* Without an SSL object, the error is the first one in this thread's OpenSSL error queue.
+     * Only look at it: taking it off the queue would stop ERR_print_errors_cb() reporting it. */
     if (ssl)
         error = SSL_get_error(ssl, rc);
     else
-        error = ERR_get_error();
+        error = (int)ERR_peek_error();
     if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
     {
 		Log(TRACE_MIN, -1, "SSLSocket error WANT_READ/WANT_WRITE");
     }
     else
     {
-        static char buf[120];
+        char buf[120] = "";
+        unsigned long first = ERR_peek_error();
 
+        if (first != 0)
+            ERR_error_string_n(first, buf, sizeof(buf));
         if (strcmp(aString, "shutdown") != 0)
         	Log(TRACE_MIN, -1, "SSLSocket error %s(%d) in %s for socket %d rc %d errno %d %s\n", buf, error, aString, sock, rc, errno, strerror(errno));
         if (cb)
             ERR_print_errors_cb(cb, u);
+        /* The errors have been reported, so empty the queue. An error left on it would be taken
+         * by a later SSL_get_error() on this thread to be the result of an unrelated call. */
+        ERR_clear_error();
 		if (error == SSL_ERROR_SSL || error == SSL_ERROR_SYSCALL)
 			error = SSL_FATAL;
     }
@@ -490,7 +506,10 @@ int SSLSocket_initialize(void)
 
 	SSL_create_mutex(&sslCoreMutex);
 
-	tls_ex_index_ssl_opts = SSL_get_ex_new_index(0, "paho ssl options", NULL, NULL, NULL);
+	/* OpenSSL has no way to free an index before the process ends, and the library is initialized
+	 * again after the last client is destroyed, so allocate one the first time only */
+	if (tls_ex_index_ssl_opts == -1)
+		tls_ex_index_ssl_opts = SSL_CTX_get_ex_new_index(0, "paho ssl options", NULL, NULL, NULL);
 
 exit:
 	FUNC_EXIT_RC(rc);
@@ -590,6 +609,7 @@ int SSLSocket_createContext(networkHandles* net, MQTTClient_SSLOptions* opts)
 				SSLSocket_error("SSL_CTX_new", NULL, net->socket, rc, opts->ssl_error_cb, opts->ssl_error_context);
 			else
 				SSLSocket_error("SSL_CTX_new", NULL, net->socket, rc, NULL, NULL);
+			rc = 0; /* there is no SSL context, so the caller must not go on to use it */
 			goto exit;
 		}
 	}
@@ -784,24 +804,23 @@ int SSLSocket_connect(SSL* ssl, SOCKET sock, const char* hostname, int verify, i
 	{
 		int error;
 		error = SSLSocket_error("SSL_connect", ssl, sock, rc, cb, u);
-		if (error == SSL_FATAL)
-			rc = error;
-		else
+		switch (error)
 		{
-			switch (error)
-			{
-			case SSL_ERROR_WANT_READ:
-				rc = TCPSOCKET_INTERRUPTED;
-				Socket_clearPendingWrite(sock);
-				break;
-			case SSL_ERROR_WANT_WRITE:
-				rc = TCPSOCKET_INTERRUPTED;
-				Socket_addPendingWrite(sock);
-				break;
-			default:
-				Socket_clearPendingWrite(sock);
-				break;
-			}
+		case SSL_ERROR_WANT_READ:
+			rc = TCPSOCKET_INTERRUPTED;
+			Socket_clearPendingWrite(sock);
+			break;
+		case SSL_ERROR_WANT_WRITE:
+			/* wait for the socket to become writeable, then SSL_connect is called again */
+			rc = TCPSOCKET_INTERRUPTED;
+			Socket_addPendingWrite(sock);
+			break;
+		default:
+			/* any other error ends the handshake: report it as a failure now, rather than
+			 * leaving the connect to fail when connectTimeout expires - issue #1627 */
+			rc = SSL_FATAL;
+			Socket_clearPendingWrite(sock);
+			break;
 		}
 	}
 	else
@@ -917,7 +936,10 @@ char *SSLSocket_getdata(SSL* ssl, SOCKET socket, size_t bytes, size_t* actual_le
 	}
 
 	if ((buf = SocketBuffer_getQueuedData(socket, bytes, actual_len)) == NULL)
+	{
+		*rc = SOCKET_ERROR; /* no buffer for the data */
 		goto exit;
+	}
 
 	if (*actual_len != bytes)
 	{
@@ -1051,6 +1073,8 @@ int SSLSocket_putdatas(SSL* ssl, SOCKET socket, char* buf0, size_t buf0len, Pack
 #if defined(USE_SELECT)
 			FD_SET(socket, &(mod_s.pending_wset));
 #endif
+			/* wake up any poll or select in progress, so it waits for this socket to be writeable */
+			Socket_interrupt();
 			rc = TCPSOCKET_INTERRUPTED;
 		}
 		else

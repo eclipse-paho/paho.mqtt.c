@@ -151,7 +151,7 @@ struct timespec Thread_time_from_now(int ms)
 #endif
 
 	from_now.tv_sec += interval.tv_sec;
-	from_now.tv_nsec += interval.tv_sec;
+	from_now.tv_nsec += interval.tv_nsec;
 
 	while (from_now.tv_nsec >= NSEC_PER_SEC)
 	{
@@ -360,8 +360,8 @@ int Thread_destroy_evt(evt_type evt)
 #else
 	rc = pthread_mutex_destroy(&evt->mutex);
 	int rcc = pthread_cond_destroy(&evt->cond);
-    if (rcc != 0)
-        rc = rcc;
+	if (rcc != 0)
+		rc = rcc;
 	free(evt);
 #endif
 	FUNC_EXIT_RC(rc);

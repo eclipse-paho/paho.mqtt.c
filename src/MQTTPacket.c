@@ -10,12 +10,23 @@
  * and the Eclipse Distribution License is available at 
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - fix for issue 453
  *    Ian Craggs - MQTT 5.0 support
+ *    Ian Craggs - fix overflow in readInt4 and topic leaks in MQTTPacket_publish, found by fuzzing
+ *    Ian Craggs - an MQTT 5 AUTH packet has no packet identifier
+ *    Ian Craggs - don't send a topic or property longer than 65535 bytes - issue #1746
+ *    Ian Craggs - keep the received websocket frames of each connection apart
  *******************************************************************************/
 
 /**
@@ -114,7 +125,7 @@ void* MQTTPacket_Factory(int MQTTVersion, networkHandles* net, int* error)
 	FUNC_ENTRY;
 	*error = SOCKET_ERROR;  /* indicate whether an error occurred, or not */
 
-	const size_t headerWsFramePos = WebSocket_framePos();
+	const size_t headerWsFramePos = WebSocket_framePos(net);
 
 	/* read the packet data from the socket */
 	*error = WebSocket_getch(net, &header.byte);
@@ -176,7 +187,7 @@ void* MQTTPacket_Factory(int MQTTVersion, networkHandles* net, int* error)
 		net->lastReceived = MQTTTime_now();
 exit:
 	if (*error == TCPSOCKET_INTERRUPTED)
-		WebSocket_framePosSeekTo(headerWsFramePos);
+		WebSocket_framePosSeekTo(net, headerWsFramePos);
 
 	FUNC_EXIT_RC(*error);
 	return pack;
@@ -225,7 +236,6 @@ int MQTTPacket_send(networkHandles* net, Header header, char* buffer, size_t buf
 	packetbufs.buffers = &buffer;
 	packetbufs.buflens = &buflen;
 	packetbufs.frees = &freeData;
-	memset(packetbufs.mask, '\0', sizeof(packetbufs.mask));
 	rc = WebSocket_putdatas(net, &buf, &buf0len, &packetbufs);
 
 	if (rc == TCPSOCKET_COMPLETE)
@@ -519,6 +529,12 @@ int MQTTPacket_send_disconnect(Clients* client, enum MQTTReasonCodes reason, MQT
 	header.byte = 0;
 	header.bits.type = DISCONNECT;
 
+	if (props && !MQTTProperties_lengthsValid(props))
+	{
+		/* they would corrupt the packet, so disconnect without them */
+		Log(LOG_ERROR, -1, "A disconnect property value is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		props = NULL;
+	}
 	if (client->MQTTVersion >= 5 && (props || reason != MQTTREASONCODE_SUCCESS))
 	{
 		size_t buflen = 1 + ((props == NULL) ? 0 : MQTTProperties_len(props));
@@ -577,6 +593,7 @@ void* MQTTPacket_publish(int MQTTVersion, unsigned char aHeader, char* data, siz
 	{
 		if (enddata - curdata < 2)  /* Is there enough data for the msgid? */
 		{
+			free(pack->topic);
 			free(pack);
 			pack = NULL;
 			goto exit;
@@ -593,8 +610,8 @@ void* MQTTPacket_publish(int MQTTVersion, unsigned char aHeader, char* data, siz
 		{
 			if (pack->properties.array)
 				free(pack->properties.array);
-			if (pack)
-				free(pack);
+			free(pack->topic);
+			free(pack);
 			pack = NULL; /* signal protocol error */
 			goto exit;
 		}
@@ -798,13 +815,15 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 	Ack* pack = NULL;
 	char* curdata = data;
 	char* enddata = &data[datalen];
+	size_t msgidlen = 0; /* length of the packet identifier: DISCONNECT and AUTH have none */
 
 	FUNC_ENTRY;
 	if ((pack = malloc(sizeof(Ack))) == NULL)
 		goto exit;
+	memset(pack, 0, sizeof(Ack));
 	pack->MQTTVersion = MQTTVersion;
 	pack->header.byte = aHeader;
-	if (pack->header.bits.type != DISCONNECT)
+	if (pack->header.bits.type != DISCONNECT && pack->header.bits.type != AUTH)
 	{
 		if (enddata - curdata < 2)  /* Is there enough data for the msgid? */
 		{
@@ -813,6 +832,7 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 			goto exit;
 		}
 		pack->msgId = readInt(&curdata);
+		msgidlen = 2;
 	}
 	if (MQTTVersion >= MQTTVERSION_5)
 	{
@@ -821,11 +841,11 @@ void* MQTTPacket_ack(int MQTTVersion, unsigned char aHeader, char* data, size_t 
 		pack->rc = MQTTREASONCODE_SUCCESS;
 		pack->properties = props;
 
-		/* disconnect has no msgid */
-		if (datalen > 2 || (pack->header.bits.type == DISCONNECT && datalen > 0))
+		/* the reason code and the properties are both optional, if the remaining length allows */
+		if (datalen > msgidlen)
 			pack->rc = readChar(&curdata); /* reason code */
 
-		if (datalen > 3 || (pack->header.bits.type == DISCONNECT && datalen > 1))
+		if (datalen > msgidlen + 1)
 		{
 			if (MQTTProperties_read(&pack->properties, &curdata, enddata) != 1)
 			{
@@ -901,6 +921,13 @@ int MQTTPacket_send_publish(Publish* pack, int dup, int qos, int retained, netwo
 	int rc = SOCKET_ERROR;
 
 	FUNC_ENTRY;
+	/* a topic or property longer than its 2-byte length can describe would corrupt the packet */
+	if (strlen(pack->topic) > MQTT_MAX_FIELD_LENGTH ||
+		(pack->MQTTVersion >= 5 && !MQTTProperties_lengthsValid(&pack->properties)))
+	{
+		Log(LOG_ERROR, -1, "A publish field is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		goto exit;
+	}
 	topiclen = malloc(2);
 	if (topiclen == NULL)
 		goto exit;
@@ -916,7 +943,7 @@ int MQTTPacket_send_publish(Publish* pack, int dup, int qos, int retained, netwo
 		char* bufs[4] = {topiclen, pack->topic, NULL, pack->payload};
 		size_t lens[4] = {2, strlen(pack->topic), buflen, pack->payloadlen};
 		int frees[4] = {1, 0, 1, 0};
-		PacketBuffers packetbufs = {4, bufs, lens, frees, {pack->mask[0], pack->mask[1], pack->mask[2], pack->mask[3]}};
+		PacketBuffers packetbufs = {4, bufs, lens, frees};
 
 		bufs[2] = ptr = malloc(buflen);
 		if (ptr == NULL)
@@ -931,7 +958,6 @@ int MQTTPacket_send_publish(Publish* pack, int dup, int qos, int retained, netwo
 		rc = MQTTPacket_sends(net, header, &packetbufs, pack->MQTTVersion);
 		if (rc != TCPSOCKET_INTERRUPTED)
 			free(bufs[2]);
-		memcpy(pack->mask, packetbufs.mask, sizeof(pack->mask));
 	}
 	else
 	{
@@ -939,11 +965,10 @@ int MQTTPacket_send_publish(Publish* pack, int dup, int qos, int retained, netwo
 		char* bufs[3] = {topiclen, pack->topic, pack->payload};
 		size_t lens[3] = {2, strlen(pack->topic), pack->payloadlen};
 		int frees[3] = {1, 0, 0};
-		PacketBuffers packetbufs = {3, bufs, lens, frees, {pack->mask[0], pack->mask[1], pack->mask[2], pack->mask[3]}};
+		PacketBuffers packetbufs = {3, bufs, lens, frees};
 
 		writeInt(&ptr, (int)lens[1]);
 		rc = MQTTPacket_sends(net, header, &packetbufs, pack->MQTTVersion);
-		memcpy(pack->mask, packetbufs.mask, sizeof(pack->mask));
 	}
 	{
 		#define buflen 30
@@ -964,25 +989,6 @@ exit_free:
 exit:
 	FUNC_EXIT_RC(rc);
 	return rc;
-}
-
-
-/**
- * Free allocated storage for a various packet tyoes
- * @param pack pointer to the suback packet structure
- */
-void MQTTPacket_free_packet(MQTTPacket* pack)
-{
-	FUNC_ENTRY;
-	if (pack->header.bits.type == PUBLISH)
-		MQTTPacket_freePublish((Publish*)pack);
-	/*else if (pack->header.type == SUBSCRIBE)
-		MQTTPacket_freeSubscribe((Subscribe*)pack, 1);
-	else if (pack->header.type == UNSUBSCRIBE)
-		MQTTPacket_freeUnsubscribe((Unsubscribe*)pack);*/
-	else
-		free(pack);
-	FUNC_EXIT;
 }
 
 
@@ -1014,7 +1020,7 @@ void writeInt4(char** pptr, unsigned int anInt)
 unsigned int readInt4(char** pptr)
 {
 	unsigned char* ptr = (unsigned char*)*pptr;
-	unsigned int value = 16777216*(*ptr) + 65536*(*(ptr+1)) + 256*(*(ptr+2)) + (*(ptr+3));
+	unsigned int value = ((unsigned int)ptr[0] << 24) + ((unsigned int)ptr[1] << 16) + ((unsigned int)ptr[2] << 8) + ptr[3];
 	*pptr += 4;
 	return value;
 }
@@ -1078,7 +1084,7 @@ int MQTTPacket_VBIlen(int rem_len)
  * @param value the decoded length returned
  * @return the number of bytes read from the socket
  */
-int MQTTPacket_VBIdecode(int (*getcharfn)(char*, int), unsigned int* value)
+int MQTTPacket_VBIdecode(int (*getcharfn)(char*, char*), char* enddata, unsigned int* value)
 {
 	char c;
 	int multiplier = 1;
@@ -1092,12 +1098,15 @@ int MQTTPacket_VBIdecode(int (*getcharfn)(char*, int), unsigned int* value)
 
 		if (++len > MAX_NO_OF_REMAINING_LENGTH_BYTES)
 		{
-			rc = MQTTPACKET_READ_ERROR;	/* bad data */
+			len = MQTTPACKET_READ_ERROR;	/* bad data */
 			goto exit;
 		}
-		rc = (*getcharfn)(&c, 1);
+		rc = (*getcharfn)(&c, enddata);
 		if (rc != 1)
+		{
+			len = MQTTPACKET_READ_ERROR;	/* bad data */
 			goto exit;
+		}
 		*value += (c & 127) * multiplier;
 		multiplier *= 128;
 	} while ((c & 128) != 0);
@@ -1108,19 +1117,21 @@ exit:
 
 static char* bufptr;
 
-int bufchar(char* c, int count)
+int bufchar(char* c, char* enddata)
 {
-	int i;
+	int rc = 1;
 
-	for (i = 0; i < count; ++i)
+	if (enddata - bufptr > 0)
 		*c = *bufptr++;
-	return count;
+	else
+		rc = -1;
+	return rc; /* 1 is good, any other value is an error */
 }
 
 
-int MQTTPacket_decodeBuf(char* buf, unsigned int* value)
+int MQTTPacket_decodeBuf(char* buf, char* enddata, unsigned int* value)
 {
 	bufptr = buf;
-	return MQTTPacket_VBIdecode(bufchar, value);
+	return MQTTPacket_VBIdecode(bufchar, enddata, value);
 }
 

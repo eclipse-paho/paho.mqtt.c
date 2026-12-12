@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2022 IBM Corp., Ian Craggs, and others
+ * Copyright (c) 2009, 2026 IBM Corp., Ian Craggs, and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -37,6 +37,7 @@
 #define PROXY_DEFAULT_PORT 8080
 
 size_t MQTTProtocol_addressPort(const char* uri, int* port, const char **topic, int default_port);
+int MQTTProtocol_defaultPort(int ssl, int websocket);
 void MQTTProtocol_reconnect(const char* ip_address, Clients* client);
 #if defined(OPENSSL)
 #if defined(__GNUC__) && defined(__linux__)

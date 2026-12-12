@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2022 IBM Corp., Ian Craggs and others
+ * Copyright (c) 2009, 2026 IBM Corp., Ian Craggs and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -10,10 +10,18 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs, Allan Stockdill-Mander - SSL updates
  *    Ian Craggs - fix for issue #244, issue #20
+ *    Ian Craggs - don't keep the length of a buffer which couldn't be allocated
  *******************************************************************************/
 
 /**
@@ -171,7 +179,7 @@ void SocketBuffer_cleanup(SOCKET socket)
  * @param socket the socket to get queued data for
  * @param bytes the number of bytes of data to retrieve
  * @param actual_len the actual length returned
- * @return the actual data
+ * @return the actual data, or NULL if the buffer for it couldn't be allocated
  */
 char* SocketBuffer_getQueuedData(SOCKET socket, size_t bytes, size_t* actual_len)
 {
@@ -200,11 +208,7 @@ char* SocketBuffer_getQueuedData(SOCKET socket, size_t bytes, size_t* actual_len
 				queue->buf = newmem;
 			}
 			else
-			{
-				free(queue->buf);
-				queue->buf = NULL;
-				goto exit;
-			}
+				goto nomem;
 		}
 		else
 		{
@@ -214,17 +218,23 @@ char* SocketBuffer_getQueuedData(SOCKET socket, size_t bytes, size_t* actual_len
 				queue->buf = newmem;
 			}
 			else
-			{
-				free(queue->buf);
-				queue->buf = NULL;
-				goto exit;
-			}
+				goto nomem;
 		}
 		queue->buflen = bytes;
 	}
 exit:
 	FUNC_EXIT;
 	return queue->buf;
+
+nomem:
+	/* any data queued is lost, so the read fails.  Don't keep the length of the buffer,
+	 * which would be used for later reads, of this and other sockets, without one */
+	if (queue->buf)
+		free(queue->buf);
+	queue->buf = NULL;
+	queue->buflen = queue->datalen = 0;
+	*actual_len = 0;
+	goto exit;
 }
 
 

@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (c) 2009, 2025 Diehl Metering, Ian Craggs and others
+ * Copyright (c) 2009, 2026 Diehl Metering, Ian Craggs and others
  *
  * All rights reserved. This program and the accompanying materials
  * are made available under the terms of the Eclipse Public License v2.0
@@ -50,56 +50,62 @@
  * @param[in]  net               network connection to proxy.
  * @param[in]  ssl               enable ssl.
  * @param[in]  hostname          hostname of endpoint.
+ * @param[in]  default_port      port of endpoint, if hostname doesn't have one.
  *
  * @retval SOCKET_ERROR          failed to network connection
  * @retval 0                     connection to endpoint
  *
  */
-int Proxy_connect(networkHandles *net, int ssl, const char *hostname)
+int Proxy_connect(networkHandles *net, int ssl, const char *hostname, int default_port)
 {
 	int port, i, rc = 0, buf_len=0;
 	char *buf = NULL;
 	size_t hostname_len, actual_len = 0;
 	time_t current, timeout;
-	PacketBuffers nulbufs = {0, NULL, NULL, NULL, {0, 0, 0, 0}};
+	PacketBuffers nulbufs = {0, NULL, NULL, NULL};
 
 	FUNC_ENTRY;
-	hostname_len = MQTTProtocol_addressPort(hostname, &port, NULL, PROXY_DEFAULT_PORT);
+	/* the port is the broker's, not the proxy's */
+	hostname_len = MQTTProtocol_addressPort(hostname, &port, NULL, default_port);
+	/* MQTTProtocol_addressPort leaves out the closing bracket of an IPv6 address, which CONNECT needs */
+	if (hostname[0] == '[' && hostname[hostname_len] == ']')
+		++hostname_len;
+	/* RFC 7230 section 5.4: the Host header is the same as the authority form target, host:port */
 	for ( i = 0; i < 2; ++i ) {
 #if defined(OPENSSL)
 		if(ssl) {
 			if (net->https_proxy_auth) {
 				buf_len = snprintf( buf, (size_t)buf_len, "CONNECT %.*s:%d HTTP/1.1\r\n"
-					"Host: %.*s\r\n"
+					"Host: %.*s:%d\r\n"
 					"Proxy-authorization: Basic %s\r\n"
 					"\r\n",
 					(int)hostname_len, hostname, port,
-					(int)hostname_len, hostname, net->https_proxy_auth);
+					(int)hostname_len, hostname, port, net->https_proxy_auth);
 			}
 			else {
 				buf_len = snprintf( buf, (size_t)buf_len, "CONNECT %.*s:%d HTTP/1.1\r\n"
-					"Host: %.*s\r\n"
+					"Host: %.*s:%d\r\n"
 					"\r\n",
 					(int)hostname_len, hostname, port,
-					(int)hostname_len, hostname);
+					(int)hostname_len, hostname, port);
 			}
 		}
 		else {
 #endif
 			if (net->http_proxy_auth) {
 				buf_len = snprintf( buf, (size_t)buf_len, "CONNECT %.*s:%d HTTP/1.1\r\n"
-					"Host: %.*s\r\n"
+					"Host: %.*s:%d\r\n"
 					"Proxy-authorization: Basic %s\r\n"
 					"\r\n",
 					(int)hostname_len, hostname, port,
-					(int)hostname_len, hostname, net->http_proxy_auth);
+					(int)hostname_len, hostname, port, net->http_proxy_auth);
 			}
 			else {
 				buf_len = snprintf( buf, (size_t)buf_len, "CONNECT %.*s:%d HTTP/1.1\r\n"
-					"Host: %.*s\r\n"
+					"Host: %.*s:%d\r\n"
 					"\r\n",
 					(int)hostname_len, hostname, port,
-					(int)hostname_len, hostname);
+					(int)hostname_len, hostname, port);
 			}
 #if defined(OPENSSL)
 		}
@@ -123,9 +129,16 @@ int Proxy_connect(networkHandles *net, int ssl, const char *hostname)
 	time(&timeout);
 	timeout += (time_t)10;
 
+	/* Read the status line.  The response can be split over several TCP
+	 * segments, so keep asking for the same 12 bytes until they have all
+	 * arrived - a short read leaves the data buffered for the next call. */
 	while(1) {
 		buf = Socket_getdata(net->socket, (size_t)12, &actual_len, &rc);
-		if(actual_len) {
+		if (buf == NULL) {
+			rc = SOCKET_ERROR;
+			goto exit;
+		}
+		if (actual_len == 12) {
 			if ( (strncmp( buf, "HTTP/1.0 200", 12 ) != 0) &&  (strncmp( buf, "HTTP/1.1 200", 12 ) != 0) )
 				rc = SOCKET_ERROR;
 			break;
@@ -144,13 +157,38 @@ int Proxy_connect(networkHandles *net, int ssl, const char *hostname)
 		}
 	}
 
-	/* flush the SocketBuffer */
-	actual_len = 1;
-	while (actual_len)
+	/* Consume the rest of the proxy response, up to and including the blank
+	 * line that ends the headers, and no further - anything after it belongs
+	 * to the tunnelled protocol. */
+	if (rc != SOCKET_ERROR)
 	{
-		int rc1;
+		static const char term[4] = { '\r', '\n', '\r', '\n' };
+		int matched = 0;
 
-		buf = Socket_getdata(net->socket, (size_t)1, &actual_len, &rc1);
+		while (matched < 4)
+		{
+			int rc1 = 0;
+
+			buf = Socket_getdata(net->socket, (size_t)1, &actual_len, &rc1);
+			if (buf == NULL) {
+				rc = SOCKET_ERROR;
+				break;
+			}
+			if (actual_len == 1)
+				matched = (buf[0] == term[matched]) ? matched + 1 : ((buf[0] == '\r') ? 1 : 0);
+			else {
+				time(&current);
+				if (current > timeout) {
+					rc = SOCKET_ERROR;
+					break;
+				}
+#if defined(_WIN32)
+				Sleep(250);
+#else
+				usleep(250000);
+#endif
+			}
+		}
 	}
 
 exit:
@@ -283,6 +321,11 @@ void Proxy_specialChars(char* p0, char* p1, b64_size_t *basic_auth_in_len)
 			*p0++ = (char)strtol(hex, 0, 16);
 			/* 3 input char => 1 output char */
 			*basic_auth_in_len -= 2;
+		}
+		else
+		{
+			/* '%' not followed by 2 hexa digits: copy it literally */
+			*p0++ = *p1++;
 		}
 	}
 	*p0 = 0x0;

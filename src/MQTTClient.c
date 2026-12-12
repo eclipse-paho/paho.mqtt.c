@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial API and implementation and/or initial documentation
  *    Ian Craggs - bug 384016 - segv setting will message
@@ -36,6 +43,12 @@
  *    Ian Craggs - allocate username/password buffers #431
  *    Ian Craggs - MQTT 5.0 support
  *    Sven Gambel - add generic proxy support
+ *    Ian Craggs - fail a subscribe whose SUBACK return code count doesn't match, issue #1744
+ *    Ian Craggs - refuse fields longer than 65535 bytes - issue #1746
+ *    Ian Craggs - free a server DISCONNECT, and other unused packets, without callbacks - security report #1328
+ *    Ian Craggs - don't free a message while messageArrived is using it - security report #1570
+ *    Ian Craggs - find the client for a continued or completed write, and send queued acks, with mqttclient_mutex
+ *                 - security report #1307
  *******************************************************************************/
 
 /**
@@ -61,6 +74,7 @@
 
 #include "utf-8.h"
 #include "MQTTProtocol.h"
+#include "MQTTClientOptions.h"
 #include "MQTTProtocolOut.h"
 #include "Thread.h"
 #include "SocketBuffer.h"
@@ -69,19 +83,9 @@
 
 #if defined(OPENSSL)
 #include <openssl/ssl.h>
-#else
-#define URI_SSL   "ssl://"
-#define URI_TLS   "tls://"
-#define URI_MQTTS "mqtts://"
 #endif
 
 #include "OsWrapper.h"
-
-#define URI_TCP  "tcp://"
-#define URI_MQTT "mqtt://"
-#define URI_WS   "ws://"
-#define URI_WSS  "wss://"
-#define URI_UNIX "unix://"
 
 #include "VersionInfo.h"
 #include "WebSocket.h"
@@ -301,6 +305,7 @@ typedef struct
 	int ssl;
 #endif
 	int websocket;
+	MQTTClientOptions_transport serverURITransport; /* the transport of serverURI, which connect uses without serverURIs */
 	Clients* c;
 	MQTTClient_connectionLost* cl;
 	MQTTClient_messageArrived* ma;
@@ -326,6 +331,9 @@ typedef struct
 	MQTTPacket* pack;
 
 	unsigned long commandTimeout;
+
+	qEntry* delivering; /* the messageQueue entry being passed to messageArrived by MQTTClient_run */
+	int delivering_discarded; /* set if the queue was emptied during messageArrived: MQTTClient_run frees the entry */
 } MQTTClients;
 
 struct props_rc_parms
@@ -333,6 +341,7 @@ struct props_rc_parms
 	MQTTClients* m;
 	MQTTProperties* properties;
 	enum MQTTReasonCodes reasonCode;
+	int connection_lost; /* call connectionLost after disconnected */
 };
 
 static void MQTTClient_terminate(void);
@@ -345,7 +354,8 @@ static int clientSockCompare(void* a, void* b);
 static thread_return_type WINAPI connectionLost_call(void* context);
 static thread_return_type WINAPI MQTTClient_run(void* n);
 static int MQTTClient_stop(void);
-static void MQTTClient_closeSession(Clients* client, enum MQTTReasonCodes reason, MQTTProperties* props);
+static void MQTTClient_closeSession(Clients* client, enum MQTTReasonCodes reason, MQTTProperties* props,
+	int sendDisconnect);
 static int MQTTClient_cleanSession(Clients* client);
 static MQTTResponse MQTTClient_connectURIVersion(
 	MQTTClient handle, MQTTClient_connectOptions* options,
@@ -354,9 +364,11 @@ static MQTTResponse MQTTClient_connectURIVersion(
 	MQTTProperties* connectProperties, MQTTProperties* willProperties);
 static MQTTResponse MQTTClient_connectURI(MQTTClient handle, MQTTClient_connectOptions* options, const char* serverURI,
 	MQTTProperties* connectProperties, MQTTProperties* willProperties);
-static int MQTTClient_disconnect1(MQTTClient handle, int timeout, int internal, int stop, enum MQTTReasonCodes, MQTTProperties*);
-static int MQTTClient_disconnect_internal(MQTTClient handle, int timeout);
+static int MQTTClient_disconnect1(MQTTClient handle, int timeout, int internal, int stop, enum MQTTReasonCodes,
+	MQTTProperties*, int sendDisconnect);
+static int MQTTClient_disconnect_internal(MQTTClient handle, int timeout, int rc, int sendDisconnect);
 static void MQTTClient_retry(void);
+static void MQTTClient_freePacket(MQTTPacket* pack);
 static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int* rc);
 static MQTTPacket* MQTTClient_waitfor(MQTTClient handle, int packet_type, int* rc, int64_t timeout);
 /*static int pubCompare(void* a, void* b); */
@@ -365,11 +377,52 @@ static void MQTTClient_writeComplete(SOCKET socket, int rc);
 static void MQTTClient_writeContinue(SOCKET socket);
 
 
+/**
+ * Free a client that MQTTClient_createWithOptions failed to complete, once it is no longer
+ * in the handles and bstate->clients lists.
+ */
+static void MQTTClient_freeUnpublished(MQTTClients* m)
+{
+	if (m->c)
+	{
+		/* the persistence store may have restored messages into the client's lists */
+		MQTTProtocol_freeClient(m->c);
+		free(m->c);
+	}
+	if (m->serverURI)
+		free(m->serverURI);
+	if (m->connect_evt)
+		Thread_destroy_evt(m->connect_evt);
+	if (m->connack_evt)
+		Thread_destroy_evt(m->connack_evt);
+	if (m->suback_evt)
+		Thread_destroy_evt(m->suback_evt);
+	if (m->unsuback_evt)
+		Thread_destroy_evt(m->unsuback_evt);
+	free(m);
+}
+
+
+/**
+ * Set the transport of the next connection, from the scheme of the server URI to connect to.
+ */
+static void MQTTClient_setTransport(MQTTClients* m, const MQTTClientOptions_transport* transport)
+{
+#if defined(OPENSSL)
+	m->ssl = transport->ssl;
+#endif
+	m->websocket = transport->websocket;
+	m->unixsock = transport->unixsock;
+}
+
+
 int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, const char* clientId,
 		int persistence_type, void* persistence_context, MQTTClient_createOptions* options)
 {
 	int rc = 0;
 	MQTTClients *m = NULL;
+	int published = 0;
+	MQTTClientOptions_transport transport;
 
 #if (defined(_WIN32)) && defined(PAHO_MQTT_STATIC)
 	/* intializes mutexes once.  Must come before FUNC_ENTRY */
@@ -391,31 +444,22 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		goto exit;
 	}
 
+	if (strlen(clientId) > MQTT_MAX_FIELD_LENGTH)
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
+	}
+
 	if (strlen(clientId) == 0 && persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
 	{
 		rc = MQTTCLIENT_PERSISTENCE_ERROR;
 		goto exit;
 	}
 
-	if (strstr(serverURI, "://") != NULL)
+	if ((serverURI = MQTTClientOptions_parseURIScheme(serverURI, &transport)) == NULL)
 	{
-		if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) != 0
-		 && strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) != 0
-		 && strncmp(URI_WS, serverURI, strlen(URI_WS)) != 0
-#if defined(OPENSSL)
-         && strncmp(URI_SSL, serverURI, strlen(URI_SSL)) != 0
-		 && strncmp(URI_TLS, serverURI, strlen(URI_TLS)) != 0
-         && strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) != 0
-		 && strncmp(URI_WSS, serverURI, strlen(URI_WSS)) != 0
-#endif
-#if defined(UNIXSOCK)
-		 && strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) != 0
-#endif
-			)
-		{
-			rc = MQTTCLIENT_BAD_PROTOCOL;
-			goto exit;
-		}
+		rc = MQTTCLIENT_BAD_PROTOCOL;
+		goto exit;
 	}
 
 	if (options && (strncmp(options->struct_id, "MQCO", 4) != 0 || options->struct_version != 0))
@@ -433,8 +477,7 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		bstate->clients = ListInitialize();
 		Socket_outInitialize();
 		Socket_setWriteCompleteCallback(MQTTClient_writeComplete);
-		Socket_setWriteContinueCallback(MQTTClient_writeContinue);
-		Socket_setWriteAvailableCallback(MQTTProtocol_writeAvailable);
+		Socket_setWriteContinueCallback(MQTTClient_writeContinue); /* writeComplete calls MQTTProtocol_writeAvailable */
 		handles = ListInitialize();
 #if defined(OPENSSL)
 		SSLSocket_initialize();
@@ -447,72 +490,18 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
-	*handle = m;
 	memset(m, '\0', sizeof(MQTTClients));
 	m->commandTimeout = 10000L;
-	if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-		serverURI += strlen(URI_TCP);
-	else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-		serverURI += strlen(URI_MQTT);
-	else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
+	m->serverURITransport = transport;
+	MQTTClient_setTransport(m, &transport);
+	if ((m->serverURI = MQTTStrdup(serverURI)) == NULL)
 	{
-		serverURI += strlen(URI_WS);
-		m->websocket = 1;
-	}
-	else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_SSL);
-		m->ssl = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
+		rc = PAHO_MEMORY_ERROR;
 		goto exit;
-#endif
 	}
-	else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_TLS);
-		m->ssl = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-	else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_MQTTS);
-		m->ssl = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-	else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-	{
-#if defined(OPENSSL)
-		serverURI += strlen(URI_WSS);
-		m->ssl = 1;
-		m->websocket = 1;
-#else
-		rc = MQTTCLIENT_SSL_NOT_SUPPORTED;
-		goto exit;
-#endif
-	}
-#if defined(UNIXSOCK)
-	else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-	{
-		serverURI += strlen(URI_UNIX);
-		m->unixsock = 1;
-	}
-#endif
-	m->serverURI = MQTTStrdup(serverURI);
-	ListAppend(handles, m, sizeof(MQTTClients));
 
 	if ((m->c = malloc(sizeof(Clients))) == NULL)
 	{
-		ListRemove(handles, m);
 		rc = PAHO_MEMORY_ERROR;
 		goto exit;
 	}
@@ -524,11 +513,33 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 	m->c->messageQueue = ListInitialize();
 	m->c->outboundQueue = ListInitialize();
 	m->c->clientID = MQTTStrdup(clientId);
-	// TODO (fmp): None of these events are being checked for failure
+	if (m->c->outboundMsgs == NULL || m->c->inboundMsgs == NULL || m->c->messageQueue == NULL ||
+			m->c->outboundQueue == NULL || m->c->clientID == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 	m->connect_evt = Thread_create_evt(&rc);
 	m->connack_evt = Thread_create_evt(&rc);
 	m->suback_evt = Thread_create_evt(&rc);
 	m->unsuback_evt = Thread_create_evt(&rc);
+	if (m->connect_evt == NULL || m->connack_evt == NULL || m->suback_evt == NULL || m->unsuback_evt == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+
+	if (ListAppend(handles, m, sizeof(MQTTClients)) == NULL)
+	{
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
+	if (ListAppend(bstate->clients, m->c, sizeof(Clients) + 3*sizeof(List)) == NULL)
+	{
+		ListDetach(handles, m);
+		rc = PAHO_MEMORY_ERROR;
+		goto exit;
+	}
 
 #if !defined(NO_PERSISTENCE)
 	rc = MQTTPersistence_create(&(m->c->persistence), persistence_type, persistence_context);
@@ -537,11 +548,23 @@ int MQTTClient_createWithOptions(MQTTClient* handle, const char* serverURI, cons
 		rc = MQTTPersistence_initialize(m->c, m->serverURI);
 		if (rc == 0)
 			MQTTPersistence_restoreMessageQueue(m->c);
+		else if (m->c->phandle || persistence_type == MQTTCLIENT_PERSISTENCE_DEFAULT)
+			MQTTPersistence_close(m->c); /* the store was opened; the default pclose accepts a NULL handle */
+	}
+	if (rc != 0)
+	{
+		/* the handle is only valid after a successful return, so the caller can't destroy this client */
+		ListDetach(bstate->clients, m->c);
+		ListDetach(handles, m);
+		goto exit;
 	}
 #endif
-	ListAppend(bstate->clients, m->c, sizeof(Clients) + 3*sizeof(List));
+	*handle = m;
+	published = 1;
 
 exit:
+	if (m && !published)
+		MQTTClient_freeUnpublished(m);
 	Paho_thread_unlock_mutex(mqttclient_mutex);
 nounlock_exit:
 	FUNC_EXIT_RC(rc);
@@ -579,7 +602,13 @@ static void MQTTClient_terminate(void)
 
 static void MQTTClient_emptyMessageQueue(Clients* client)
 {
+	MQTTClients* m = (MQTTClients*)client->context;
+
 	FUNC_ENTRY;
+	/* the entry messageArrived is using is left for MQTTClient_run to free when it returns
+	 * (security report #1570) */
+	if (m && m->delivering && ListDetach(client->messageQueue, m->delivering))
+		m->delivering_discarded = 1;
 	/* empty message queue */
 	if (client->messageQueue->count > 0)
 	{
@@ -774,6 +803,11 @@ static thread_return_type WINAPI call_disconnected(void* context)
 	struct props_rc_parms* pr = (struct props_rc_parms*)context;
 
 	(*(pr->m->disconnected))(pr->m->disconnected_context, pr->properties, pr->reasonCode);
+	if (pr->connection_lost && pr->m->cl)
+	{
+		Log(TRACE_MIN, -1, "Calling connectionLost for client %s", pr->m->c->clientID);
+		(*(pr->m->cl))(pr->m->context, NULL);
+	}
 	MQTTProperties_free(pr->properties);
 	free(pr->properties);
 	free(pr);
@@ -873,19 +907,21 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 		/* find client corresponding to socket */
 		if (ListFindItem(handles, &sock, clientSockCompare) == NULL)
 		{
-			/* assert: should not happen */
+			/* the client's session may have been closed while the packet was being handled */
+			MQTTClient_freePacket(pack);
 			continue;
 		}
 		m = (MQTTClient)(handles->current->content);
 		if (m == NULL)
 		{
 			/* assert: should not happen */
+			MQTTClient_freePacket(pack);
 			continue;
 		}
 		if (rc == SOCKET_ERROR)
 		{
 			if (m->c->connected)
-				MQTTClient_disconnect_internal(m, 0);
+				MQTTClient_disconnect_internal(m, 0, rc, 0);
 			else
 			{
 				if (m->c->connect_state == SSL_IN_PROGRESS)
@@ -914,14 +950,30 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 
 				Log(TRACE_MIN, -1, "Calling messageArrived for client %s, queue depth %d",
 					m->c->clientID, m->c->messageQueue->count);
+				m->delivering = qe;
+				m->delivering_discarded = 0;
 				Paho_thread_unlock_mutex(mqttclient_mutex);
 				rc = (*(m->ma))(m->context, qe->topicName, topicLen, qe->msg);
 				Paho_thread_lock_mutex(mqttclient_mutex);
+				m->delivering = NULL;
 				/* if 0 (false) is returned by the callback then it failed, so we don't remove the message from
 				 * the queue, and it will be retried later.  If 1 is returned then the message data may have been freed,
 				 * so we must be careful how we use it.
 				 */
-				if (rc)
+				if (m->delivering_discarded)
+				{
+					/* the queue was emptied while messageArrived was running, for instance by a disconnect
+					 * of a clean session, so the entry is no longer in it */
+					m->delivering_discarded = 0;
+					if (rc == 0)
+					{
+						/* the application didn't take the message, and it isn't to be retried */
+						free(qe->topicName);
+						MQTTClient_freeMessage(&qe->msg);
+					}
+					free(qe);
+				}
+				else if (rc)
 				{
 					#if !defined(NO_PERSISTENCE)
 					if (m->c->persistence)
@@ -955,26 +1007,35 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 				}
 				else if (m->c->MQTTVersion >= MQTTVERSION_5)
 				{
-					if (pack->header.bits.type == DISCONNECT && m->disconnected)
+					if (pack->header.bits.type == DISCONNECT)
 					{
-						struct props_rc_parms* dp;
+						/* The server is closing the connection, so close it here too, without sending
+						 * DISCONNECT back. Call disconnected, if set, and then connectionLost, as when
+						 * the connection is lost any other way (#1619) */
+						struct props_rc_parms* dp = NULL;
 						Ack* disc = (Ack*)pack;
 
-						dp = malloc(sizeof(struct props_rc_parms));
-						if (dp)
+						if (m->disconnected && (dp = malloc(sizeof(struct props_rc_parms))) != NULL)
 						{
 							dp->m = m;
 							dp->reasonCode = disc->rc;
-							dp->properties = malloc(sizeof(MQTTProperties));
-							if (dp->properties)
-							{
+							dp->connection_lost = m->c->connected;
+							if ((dp->properties = malloc(sizeof(MQTTProperties))) != NULL)
 								*(dp->properties) = disc->properties;
-								MQTTClient_disconnect1(m, 10, 0, 1, MQTTREASONCODE_SUCCESS, NULL);
-								Log(TRACE_MIN, -1, "Calling disconnected for client %s", m->c->clientID);
-								Paho_thread_start(call_disconnected, dp);
-							}
 							else
+							{
 								free(dp);
+								dp = NULL;
+							}
+						}
+						if (dp == NULL)
+							MQTTProperties_free(&disc->properties);
+						/* with a disconnected callback, connectionLost is called after it, by call_disconnected */
+						MQTTClient_disconnect1(m, 10, dp == NULL, 1, MQTTREASONCODE_SUCCESS, NULL, 0);
+						if (dp)
+						{
+							Log(TRACE_MIN, -1, "Calling disconnected for client %s", m->c->clientID);
+							Paho_thread_start(call_disconnected, dp);
 						}
 						free(disc);
 					}
@@ -1115,7 +1176,7 @@ int MQTTClient_setCallbacks(MQTTClient handle, void* context, MQTTClient_connect
 }
 
 
-static void MQTTClient_closeSession(Clients* client, enum MQTTReasonCodes reason, MQTTProperties* props)
+static void MQTTClient_closeSession(Clients* client, enum MQTTReasonCodes reason, MQTTProperties* props, int sendDisconnect)
 {
 	FUNC_ENTRY;
 	client->good = 0;
@@ -1123,7 +1184,7 @@ static void MQTTClient_closeSession(Clients* client, enum MQTTReasonCodes reason
 	client->ping_due = 0;
 	if (client->net.socket > 0)
 	{
-		if (client->connected)
+		if (sendDisconnect && client->connected)
 			MQTTPacket_send_disconnect(client, reason, props);
 		Paho_thread_lock_mutex(socket_mutex);
 		WebSocket_close(&client->net, WebSocket_CLOSE_NORMAL, NULL);
@@ -1302,7 +1363,7 @@ static MQTTResponse MQTTClient_connectURIVersion(MQTTClient handle, MQTTClient_c
 
 			if (m->c->net.https_proxy) {
 				m->c->connect_state = PROXY_CONNECT_IN_PROGRESS;
-				if ((rc = Proxy_connect( &m->c->net, 1, serverURI)) == SOCKET_ERROR )
+				if ((rc = Proxy_connect( &m->c->net, 1, serverURI, MQTTProtocol_defaultPort(1, m->websocket))) == SOCKET_ERROR )
 					goto exit;
 			}
 
@@ -1361,7 +1422,7 @@ static MQTTResponse MQTTClient_connectURIVersion(MQTTClient handle, MQTTClient_c
 		{
 			if (m->c->net.http_proxy) {
 				m->c->connect_state = PROXY_CONNECT_IN_PROGRESS;
-				if ((rc = Proxy_connect( &m->c->net, 0, serverURI)) == SOCKET_ERROR )
+				if ((rc = Proxy_connect( &m->c->net, 0, serverURI, MQTTProtocol_defaultPort(0, m->websocket))) == SOCKET_ERROR )
 					goto exit;
 			}
 
@@ -1514,7 +1575,7 @@ exit:
 		}
 	}
 	else
-		MQTTClient_disconnect1(handle, 0, 0, (MQTTVersion == 3), MQTTREASONCODE_SUCCESS, NULL); /* don't want to call connection lost */
+		MQTTClient_disconnect1(handle, 0, 0, (MQTTVersion == 3), MQTTREASONCODE_SUCCESS, NULL, 0); /* don't want to call connection lost */
 
 	resp.reasonCode = rc;
 	FUNC_EXIT_RC(resp.reasonCode);
@@ -1565,18 +1626,17 @@ static MQTTResponse MQTTClient_connectURI(MQTTClient handle, MQTTClient_connectO
 		if (options->maxInflightMessages > 0)
 			m->c->maxInflightMessages = options->maxInflightMessages;
 	}
+	m->c->serverReceiveMaximum = 65535; /* default, until/unless overridden by the CONNACK RECEIVE_MAXIMUM property */
+	m->c->incomingQoS1Count = 0;
 
 	if (options->struct_version >= 7)
 	{
 		m->c->net.httpHeaders = options->httpHeaders;
 	}
-	if (options->struct_version >= 8)
-	{
-		if (options->httpProxy)
-			m->c->httpProxy = MQTTStrdup(options->httpProxy);
-		if (options->httpsProxy)
-			m->c->httpsProxy = MQTTStrdup(options->httpsProxy);
-	}
+	if ((rc.reasonCode = MQTTClientOptions_setProxies(m->c,
+			(options->struct_version >= 8) ? options->httpProxy : NULL,
+			(options->struct_version >= 8) ? options->httpsProxy : NULL)) != MQTTCLIENT_SUCCESS)
+		goto exit;
 
 	if (m->c->will)
 	{
@@ -1626,71 +1686,19 @@ static MQTTResponse MQTTClient_connectURI(MQTTClient handle, MQTTClient_connectO
 	}
 
 #if defined(OPENSSL)
-	if (m->c->sslopts)
-	{
-		if (m->c->sslopts->trustStore)
-			free((void*)m->c->sslopts->trustStore);
-		if (m->c->sslopts->keyStore)
-			free((void*)m->c->sslopts->keyStore);
-		if (m->c->sslopts->privateKey)
-			free((void*)m->c->sslopts->privateKey);
-		if (m->c->sslopts->privateKeyPassword)
-			free((void*)m->c->sslopts->privateKeyPassword);
-		if (m->c->sslopts->enabledCipherSuites)
-			free((void*)m->c->sslopts->enabledCipherSuites);
-		if (m->c->sslopts->struct_version >= 2)
-		{
-			if (m->c->sslopts->CApath)
-				free((void*)m->c->sslopts->CApath);
-		}
-		free(m->c->sslopts);
-		m->c->sslopts = NULL;
-	}
-
 	if (options->struct_version != 0 && options->ssl)
 	{
-		if ((m->c->sslopts = malloc(sizeof(MQTTClient_SSLOptions))) == NULL)
-		{
-			rc.reasonCode = PAHO_MEMORY_ERROR;
+		MQTTClient_SSLOptions* sslopts = NULL;
+
+		if ((rc.reasonCode = MQTTClientOptions_copySSL(options->ssl, &sslopts)) != MQTTCLIENT_SUCCESS)
 			goto exit;
-		}
-		memset(m->c->sslopts, '\0', sizeof(MQTTClient_SSLOptions));
-		m->c->sslopts->struct_version = options->ssl->struct_version;
-		if (options->ssl->trustStore)
-			m->c->sslopts->trustStore = MQTTStrdup(options->ssl->trustStore);
-		if (options->ssl->keyStore)
-			m->c->sslopts->keyStore = MQTTStrdup(options->ssl->keyStore);
-		if (options->ssl->privateKey)
-			m->c->sslopts->privateKey = MQTTStrdup(options->ssl->privateKey);
-		if (options->ssl->privateKeyPassword)
-			m->c->sslopts->privateKeyPassword = MQTTStrdup(options->ssl->privateKeyPassword);
-		if (options->ssl->enabledCipherSuites)
-			m->c->sslopts->enabledCipherSuites = MQTTStrdup(options->ssl->enabledCipherSuites);
-		m->c->sslopts->enableServerCertAuth = options->ssl->enableServerCertAuth;
-		if (m->c->sslopts->struct_version >= 1)
-			m->c->sslopts->sslVersion = options->ssl->sslVersion;
-		if (m->c->sslopts->struct_version >= 2)
-		{
-			m->c->sslopts->verify = options->ssl->verify;
-			if (options->ssl->CApath)
-				m->c->sslopts->CApath = MQTTStrdup(options->ssl->CApath);
-		}
-		if (m->c->sslopts->struct_version >= 3)
-		{
-			m->c->sslopts->ssl_error_cb = options->ssl->ssl_error_cb;
-			m->c->sslopts->ssl_error_context = options->ssl->ssl_error_context;
-		}
-		if (m->c->sslopts->struct_version >= 4)
-		{
-			m->c->sslopts->ssl_psk_cb = options->ssl->ssl_psk_cb;
-			m->c->sslopts->ssl_psk_context = options->ssl->ssl_psk_context;
-			m->c->sslopts->disableDefaultTrustStore = options->ssl->disableDefaultTrustStore;
-		}
-		if (m->c->sslopts->struct_version >= 5)
-		{
-		    m->c->sslopts->protos = options->ssl->protos;
-		    m->c->sslopts->protos_len = options->ssl->protos_len;
-		}
+		MQTTClientOptions_freeSSL(m->c->sslopts);
+		m->c->sslopts = sslopts;
+	}
+	else
+	{
+		MQTTClientOptions_freeSSL(m->c->sslopts);
+		m->c->sslopts = NULL;
 	}
 #endif
 
@@ -1758,6 +1766,8 @@ int MQTTClient_connect(MQTTClient handle, MQTTClient_connectOptions* options)
 		return MQTTCLIENT_WRONG_MQTT_VERSION;
 
 	response = MQTTClient_connectAll(handle, options, NULL, NULL);
+	/* defensive: MQTT 5 is rejected, so the response has no CONNACK properties, which couldn't be returned */
+	MQTTResponse_free(response);
 
 	return response.reasonCode;
 }
@@ -1776,6 +1786,43 @@ MQTTResponse MQTTClient_connect5(MQTTClient handle, MQTTClient_connectOptions* o
 	}
 
 	return MQTTClient_connectAll(handle, options, connectProperties, willProperties);
+}
+
+
+/**
+ * Is any connect field longer than the 65535 bytes that its 2-byte length field can describe?
+ * @param options the connect options, already checked for their structure versions
+ * @param connectProperties the MQTT 5 connect properties, can be NULL
+ * @param willProperties the MQTT 5 will properties, can be NULL
+ * @return 1 if one is, otherwise 0
+ */
+static int MQTTClient_connectFieldsTooLong(const MQTTClient_connectOptions* options,
+		const MQTTProperties* connectProperties, const MQTTProperties* willProperties)
+{
+	int rc = 0;
+
+	if (options->username && strlen(options->username) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (options->password && strlen(options->password) > MQTT_MAX_FIELD_LENGTH)
+		rc = 1;
+	else if (!options->password && options->struct_version >= 5 && options->binarypwd.data &&
+			(options->binarypwd.len < 0 || options->binarypwd.len > MQTT_MAX_FIELD_LENGTH))
+		rc = 1;
+	else if (options->will)
+	{
+		if (strlen(options->will->topicName) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+		else if (options->will->struct_version == 1 && options->will->payload.data)
+		{
+			if (options->will->payload.len < 0 || options->will->payload.len > MQTT_MAX_FIELD_LENGTH)
+				rc = 1;
+		}
+		else if (options->will->message && strlen(options->will->message) > MQTT_MAX_FIELD_LENGTH)
+			rc = 1;
+	}
+	if (rc == 0 && (!MQTTProperties_lengthsValid(connectProperties) || !MQTTProperties_lengthsValid(willProperties)))
+		rc = 1;
+	return rc;
 }
 
 
@@ -1808,13 +1855,25 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 		goto exit;
 	}
 
+	/* MQTTVersion only exists in version 3 and later structures. MQTT 5 needs a client created for
+	 * MQTT 5, whose persistence is in its format, and MQTTClient_connect5, which returns the CONNACK
+	 * properties in its response: MQTTClient_connect5 rejects other clients */
+	if (options->struct_version >= 3 && options->MQTTVersion == MQTTVERSION_5 && m->c->MQTTVersion < MQTTVERSION_5)
+	{
+		rc.reasonCode = MQTTCLIENT_WRONG_MQTT_VERSION;
+		goto exit;
+	}
+
 #if defined(OPENSSL)
-	if (m->ssl && options->ssl == NULL)
+	if (m->serverURITransport.ssl && options->ssl == NULL)
 	{
 		rc.reasonCode = MQTTCLIENT_NULL_PARAMETER;
 		goto exit;
 	}
 #endif
+	if (options->struct_version >= 2 && (rc.reasonCode = MQTTClientOptions_checkServerURIs(options->serverURIs,
+			options->serverURIcount, options->ssl != NULL)) != MQTTCLIENT_SUCCESS)
+		goto exit;
 
 	if (options->will) /* check validity of will options structure */
 	{
@@ -1858,6 +1917,12 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 		goto exit;
 	}
 
+	if (MQTTClient_connectFieldsTooLong(options, connectProperties, willProperties))
+	{
+		rc.reasonCode = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
+	}
+
 	if (options->MQTTVersion != MQTTVERSION_DEFAULT &&
 			(options->MQTTVersion < MQTTVERSION_3_1 || options->MQTTVersion > MQTTVERSION_5))
 	{
@@ -1886,6 +1951,7 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 			rc.reasonCode = MQTTCLIENT_NULL_PARAMETER;
 			goto exit;
 		}
+		MQTTClient_setTransport(m, &m->serverURITransport);
 		rc = MQTTClient_connectURI(handle, options, m->serverURI, connectProperties, willProperties);
 	}
 	else
@@ -1894,47 +1960,10 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 
 		for (i = 0; i < options->serverURIcount; ++i)
 		{
-			char* serverURI = options->serverURIs[i];
+			MQTTClientOptions_transport transport;
+			const char* serverURI = MQTTClientOptions_parseURIScheme(options->serverURIs[i], &transport);
 
-			if (strncmp(URI_TCP, serverURI, strlen(URI_TCP)) == 0)
-				serverURI += strlen(URI_TCP);
-			else if (strncmp(URI_MQTT, serverURI, strlen(URI_MQTT)) == 0)
-				serverURI += strlen(URI_TCP);
-			else if (strncmp(URI_WS, serverURI, strlen(URI_WS)) == 0)
-			{
-				serverURI += strlen(URI_WS);
-				m->websocket = 1;
-			}
-#if defined(OPENSSL)
-			else if (strncmp(URI_SSL, serverURI, strlen(URI_SSL)) == 0)
-			{
-				serverURI += strlen(URI_SSL);
-				m->ssl = 1;
-			}
-			else if (strncmp(URI_TLS, serverURI, strlen(URI_TLS)) == 0)
-			{
-				serverURI += strlen(URI_TLS);
-				m->ssl = 1;
-			}
-			else if (strncmp(URI_MQTTS, serverURI, strlen(URI_MQTTS)) == 0)
-			{
-				serverURI += strlen(URI_MQTTS);
-				m->ssl = 1;
-			}
-			else if (strncmp(URI_WSS, serverURI, strlen(URI_WSS)) == 0)
-			{
-				serverURI += strlen(URI_WSS);
-				m->ssl = 1;
-				m->websocket = 1;
-			}
-#endif
-#if defined(UNIXSOCK)
-			else if (strncmp(URI_UNIX, serverURI, strlen(URI_UNIX)) == 0)
-			{
-				serverURI += strlen(URI_UNIX);
-				m->unixsock = 1;
-			}
-#endif
+			MQTTClient_setTransport(m, &transport);
 			rc = MQTTClient_connectURI(handle, options, serverURI, connectProperties, willProperties);
 			if (rc.reasonCode == MQTTREASONCODE_SUCCESS)
 				break;
@@ -1943,11 +1972,7 @@ MQTTResponse MQTTClient_connectAll(MQTTClient handle, MQTTClient_connectOptions*
 	if (rc.reasonCode == MQTTREASONCODE_SUCCESS)
 	{
 		if (rc.properties && MQTTProperties_hasProperty(rc.properties, MQTTPROPERTY_CODE_RECEIVE_MAXIMUM))
-		{
-			int recv_max = (int)MQTTProperties_getNumericValue(rc.properties, MQTTPROPERTY_CODE_RECEIVE_MAXIMUM);
-			if (m->c->maxInflightMessages > recv_max)
-				m->c->maxInflightMessages = recv_max;
-		}
+			m->c->serverReceiveMaximum = (int)MQTTProperties_getNumericValue(rc.properties, MQTTPROPERTY_CODE_RECEIVE_MAXIMUM);
 	}
 
 exit:
@@ -1971,7 +1996,7 @@ exit:
  * mqttclient_mutex must be locked when you call this function, if multi threaded
  */
 static int MQTTClient_disconnect1(MQTTClient handle, int timeout, int call_connection_lost, int stop,
-		enum MQTTReasonCodes reason, MQTTProperties* props)
+		enum MQTTReasonCodes reason, MQTTProperties* props, int sendDisconnect)
 {
 	MQTTClients* m = handle;
 	START_TIME_TYPE start;
@@ -2002,7 +2027,7 @@ static int MQTTClient_disconnect1(MQTTClient handle, int timeout, int call_conne
 		}
 	}
 
-	MQTTClient_closeSession(m->c, reason, props);
+	MQTTClient_closeSession(m->c, reason, props, sendDisconnect);
 
 exit:
 	if (stop)
@@ -2023,18 +2048,18 @@ exit:
 /**
  * mqttclient_mutex must be locked when you call this function, if multi threaded
  */
-static int MQTTClient_disconnect_internal(MQTTClient handle, int timeout)
+static int MQTTClient_disconnect_internal(MQTTClient handle, int timeout, int rc, int sendDisconnect)
 {
-	return MQTTClient_disconnect1(handle, timeout, 1, 1, MQTTREASONCODE_SUCCESS, NULL);
+	return MQTTClient_disconnect1(handle, timeout, 1, 1, MQTTREASONCODE_SUCCESS, NULL, sendDisconnect);
 }
 
 
 /**
  * mqttclient_mutex must be locked when you call this function, if multi threaded
  */
-void MQTTProtocol_closeSession(Clients* c, int sendwill)
+void MQTTProtocol_closeSession(Clients* c, int rc, int sendDisconnect)
 {
-	MQTTClient_disconnect_internal((MQTTClient)c->context, 0);
+	MQTTClient_disconnect_internal((MQTTClient)c->context, 0, rc, sendDisconnect);
 }
 
 
@@ -2043,7 +2068,7 @@ int MQTTClient_disconnect(MQTTClient handle, int timeout)
 	int rc = 0;
 
 	Paho_thread_lock_mutex(mqttclient_mutex);
-	rc = MQTTClient_disconnect1(handle, timeout, 0, 1, MQTTREASONCODE_SUCCESS, NULL);
+	rc = MQTTClient_disconnect1(handle, timeout, 0, 1, MQTTREASONCODE_SUCCESS, NULL, 1);
 	Paho_thread_unlock_mutex(mqttclient_mutex);
 	return rc;
 }
@@ -2053,8 +2078,10 @@ int MQTTClient_disconnect5(MQTTClient handle, int timeout, enum MQTTReasonCodes 
 {
 	int rc = 0;
 
+	if (!MQTTProperties_lengthsValid(props))
+		return MQTTCLIENT_BAD_STRUCTURE;
 	Paho_thread_lock_mutex(mqttclient_mutex);
-	rc = MQTTClient_disconnect1(handle, timeout, 0, 1, reason, props);
+	rc = MQTTClient_disconnect1(handle, timeout, 0, 1, reason, props, 1);
 	Paho_thread_unlock_mutex(mqttclient_mutex);
 	return rc;
 }
@@ -2109,11 +2136,22 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 			goto exit;
 		}
 
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+			goto exit;
+		}
+
 		if (qos[i] < 0 || qos[i] > 2)
 		{
 			rc = MQTTCLIENT_BAD_QOS;
 			goto exit;
 		}
+	}
+	if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
 	}
 	if ((msgid = MQTTProtocol_assignMsgId(m->c)) == 0)
 	{
@@ -2144,7 +2182,14 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 		{
 			Suback* sub = (Suback*)pack;
 
-			if (m->c->MQTTVersion == MQTTVERSION_5)
+			if (sub->qoss->count != count)
+			{
+				/* there must be one return code for each topic subscribed to */
+				Log(LOG_ERROR, -1, "SUBACK for client %s has %d return codes for %d topics", m->c->clientID,
+						sub->qoss->count, count);
+				resp.reasonCode = MQTTCLIENT_FAILURE;
+			}
+			else if (m->c->MQTTVersion == MQTTVERSION_5)
 			{
 				if (sub->properties.count > 0)
 				{
@@ -2175,17 +2220,11 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 			{
 				ListElement *current = NULL;
 
-				/* if the returned count is greater than requested, it's an error*/
-				if (sub->qoss->count > count)
-					rc = MQTTCLIENT_FAILURE;
-				else
+				i = 0;
+				while (ListNextElement(sub->qoss, &current))
 				{
-					i = 0;
-					while (ListNextElement(sub->qoss, &current))
-					{
-						int *reqqos = (int*) (current->content);
-						qos[i++] = *reqqos;
-					}
+					int *reqqos = (int*) (current->content);
+					qos[i++] = *reqqos;
 				}
 				resp.reasonCode = rc;
 			}
@@ -2197,7 +2236,7 @@ MQTTResponse MQTTClient_subscribeMany5(MQTTClient handle, int count, char* const
 	}
 
 	if (rc == SOCKET_ERROR)
-		MQTTClient_disconnect_internal(handle, 0);
+		MQTTClient_disconnect_internal(handle, 0, rc, 0);
 	else if (rc == TCPSOCKET_COMPLETE)
 		rc = MQTTCLIENT_SUCCESS;
 
@@ -2286,6 +2325,17 @@ MQTTResponse MQTTClient_unsubscribeMany5(MQTTClient handle, int count, char* con
 			rc = MQTTCLIENT_BAD_UTF8_STRING;
 			goto exit;
 		}
+
+		if (strlen(topic[i]) > MQTT_MAX_FIELD_LENGTH)
+		{
+			rc = MQTTCLIENT_BAD_STRUCTURE;
+			goto exit;
+		}
+	}
+	if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
+	{
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+		goto exit;
 	}
 	if ((msgid = MQTTProtocol_assignMsgId(m->c)) == 0)
 	{
@@ -2347,7 +2397,7 @@ MQTTResponse MQTTClient_unsubscribeMany5(MQTTClient handle, int count, char* con
 	}
 
 	if (rc == SOCKET_ERROR)
-		MQTTClient_disconnect_internal(handle, 0);
+		MQTTClient_disconnect_internal(handle, 0, rc, 0);
 
 exit:
 	if (rc < 0)
@@ -2410,12 +2460,18 @@ MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topicName, int p
 		rc = MQTTCLIENT_DISCONNECTED;
 	else if (!UTF8_validateString(topicName))
 		rc = MQTTCLIENT_BAD_UTF8_STRING;
+	else if (strlen(topicName) > MQTT_MAX_FIELD_LENGTH)
+		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(properties))
+		rc = MQTTCLIENT_BAD_STRUCTURE;
 
 	if (rc != MQTTCLIENT_SUCCESS)
 		goto exit;
 
-	/* If outbound queue is full, block until it is not */
-	while (m->c->outboundMsgs->count >= m->c->maxInflightMessages ||
+	/* If outbound queue is full, block until it is not.
+	   MQTT 5.0: the server's CONNACK RECEIVE_MAXIMUM limits our outbound QoS > 0 messages.
+	   MQTT < 5.0: maxInflightMessages limits outbound (and, implicitly, inbound) QoS > 0 messages. */
+	while (m->c->outboundMsgs->count >= ((m->c->MQTTVersion >= MQTTVERSION_5) ? m->c->serverReceiveMaximum : m->c->maxInflightMessages) ||
          Socket_noPendingWrites(m->c->net.socket) == 0) /* wait until the socket is free of large packets being written */
 	{
 		if (blocked == 0)
@@ -2445,7 +2501,6 @@ MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topicName, int p
 		rc = PAHO_MEMORY_ERROR;
 		goto exit_and_free;
 	}
-	memset(p->mask, '\0', sizeof(p->mask));
 	p->payload = NULL;
 	p->payloadlen = payloadlen;
 	if (payloadlen > 0)
@@ -2517,7 +2572,7 @@ exit_and_free:
 
 	if (rc == SOCKET_ERROR)
 	{
-		MQTTClient_disconnect_internal(handle, 0);
+		MQTTClient_disconnect_internal(handle, 0, rc, 0);
 		/* Return success for qos > 0 as the send will be retried automatically */
 		rc = (qos > 0) ? MQTTCLIENT_SUCCESS : MQTTCLIENT_FAILURE;
 	}
@@ -2611,6 +2666,43 @@ static void MQTTClient_retry(void)
 }
 
 
+/**
+ * Free a packet returned by MQTTClient_cycle that isn't going to be used.
+ * @param pack the packet to free, may be NULL
+ */
+static void MQTTClient_freePacket(MQTTPacket* pack)
+{
+	if (pack == NULL)
+		return;
+	switch (pack->header.bits.type)
+	{
+	case CONNACK:
+		MQTTPacket_freeConnack((Connack*)pack);
+		break;
+	case SUBACK:
+		MQTTPacket_freeSuback((Suback*)pack);
+		break;
+	case UNSUBACK:
+		MQTTPacket_freeUnsuback((Unsuback*)pack);
+		break;
+	case PUBLISH:
+		MQTTPacket_freePublish((Publish*)pack);
+		break;
+	case PUBACK:
+	case PUBREC:
+	case PUBREL:
+	case PUBCOMP:
+	case DISCONNECT:
+	case AUTH:
+		MQTTPacket_freeAck((Ack*)pack);
+		break;
+	default:
+		free(pack);
+		break;
+	}
+}
+
+
 static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int* rc)
 {
 	static Ack ack;
@@ -2626,7 +2718,7 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 		/* 0 from getReadySocket indicates no work to do, rc -1 == error */
 #endif
 		start = MQTTTime_start_clock();
-		*sock = Socket_getReadySocket(0, (int)timeout, socket_mutex, rc, &interrupted);
+		*sock = Socket_getReadySocket(0, (int)timeout, socket_mutex, &rc1, &interrupted);
 		*rc = rc1;
 		if (*sock == 0 && timeout >= 100L && MQTTTime_elapsed(start) < (int64_t)10)
 			MQTTTime_sleep(100L);
@@ -2663,17 +2755,19 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 			else if (pack->header.bits.type == PUBACK || pack->header.bits.type == PUBCOMP)
 			{
 				int msgid;
+				int wrongAck; /* the ack doesn't fit the message, so the connection will be closed - issue #1617 */
 
 				ack = (pack->header.bits.type == PUBCOMP) ? *(Pubcomp*)pack : *(Puback*)pack;
 				msgid = ack.msgId;
-				if (m && m->c->MQTTVersion >= MQTTVERSION_5 && m->published)
+				wrongAck = m && MQTTProtocol_isWrongAck(m->c, pack->header.bits.type, msgid);
+				if (m && !wrongAck && m->c->MQTTVersion >= MQTTVERSION_5 && m->published)
 				{
 					Log(TRACE_MIN, -1, "Calling published for client %s, msgid %d", m->c->clientID, msgid);
 					(*(m->published))(m->published_context, msgid, pack->header.bits.type, &ack.properties, ack.rc);
 				}
 				*rc = (pack->header.bits.type == PUBCOMP) ?
 					MQTTProtocol_handlePubcomps(pack, *sock, NULL) : MQTTProtocol_handlePubacks(pack, *sock, NULL);
-				if (m && m->dc)
+				if (m && !wrongAck && m->dc)
 				{
 					Log(TRACE_MIN, -1, "Calling deliveryComplete for client %s, msgid %d", m->c->clientID, msgid);
 					(*(m->dc))(m->context, msgid);
@@ -2683,7 +2777,8 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 			{
 				Pubrec* pubrec = (Pubrec*)pack;
 
-				if (m && m->c->MQTTVersion >= MQTTVERSION_5 && m->published && pubrec->rc >= MQTTREASONCODE_UNSPECIFIED_ERROR)
+				if (m && m->c->MQTTVersion >= MQTTVERSION_5 && m->published && pubrec->rc >= MQTTREASONCODE_UNSPECIFIED_ERROR &&
+						!MQTTProtocol_isWrongAck(m->c, PUBREC, pubrec->msgId))
 				{
 					Log(TRACE_MIN, -1, "Calling published for client %s, msgid %d", m->c->clientID, ack.msgId);
 					(*(m->published))(m->published_context, pubrec->msgId, pack->header.bits.type,
@@ -2695,6 +2790,28 @@ static MQTTPacket* MQTTClient_cycle(SOCKET* sock, ELAPSED_TIME_TYPE timeout, int
 				*rc = MQTTProtocol_handlePubrels(pack, *sock);
 			else if (pack->header.bits.type == PINGRESP)
 				*rc = MQTTProtocol_handlePingresps(pack, *sock);
+			else if (pack->header.bits.type == AUTH)
+			{
+				/* AUTH isn't handled, and is read as an acknowledgement, with properties */
+				Log(LOG_ERROR, -1, "An unexpected packet type %u has been received", pack->header.bits.type);
+				MQTTPacket_freeAck((Ack*)pack);
+			}
+			else if (pack->header.bits.type == DISCONNECT && m && !(running && m->c->MQTTVersion >= MQTTVERSION_5))
+			{
+				/* MQTTClient_run handles an MQTT 5 DISCONNECT, calling the callbacks. Otherwise nothing
+				 * would free it (security report #1328), so close the session here, without sending
+				 * DISCONNECT back, as if the connection had been lost */
+				Log(TRACE_MIN, -1, "Server DISCONNECT received for client %s, reason code %d",
+						m->c->clientID, ((Ack*)pack)->rc);
+				MQTTPacket_freeAck((Ack*)pack);
+				MQTTProtocol_closeSession(m->c, SOCKET_ERROR, 0);
+				*rc = SOCKET_ERROR;
+			}
+			else if (pack->header.bits.type == PINGREQ)
+			{
+				Log(LOG_ERROR, -1, "An unexpected packet type %u has been received", pack->header.bits.type);
+				free(pack);
+			}
 			else
 				freed = 0;
 			if (freed)
@@ -2753,7 +2870,11 @@ static MQTTPacket* MQTTClient_waitfor(MQTTClient handle, int packet_type, int* r
 			if (sock == m->c->net.socket)
 			{
 				if (*rc == SOCKET_ERROR)
+				{
+					MQTTClient_freePacket(pack);
+					pack = NULL;
 					break;
+				}
 				if (pack && (pack->header.bits.type == packet_type))
 					break;
 				if (m->c->connect_state == TCP_IN_PROGRESS)
@@ -2808,11 +2929,10 @@ static MQTTPacket* MQTTClient_waitfor(MQTTClient handle, int packet_type, int* r
 					}
 				}
 			}
+			MQTTClient_freePacket(pack); /* not the packet being waited for, or for another client */
+			pack = NULL;
 			if (MQTTTime_elapsed(start) > (uint64_t)timeout)
-			{
-				pack = NULL;
 				break;
-			}
 		}
 	}
 
@@ -2854,7 +2974,8 @@ int MQTTClient_receive(MQTTClient handle, char** topicName, int* topicLen, MQTTC
 	do
 	{
 		SOCKET sock = 0;
-		MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc);
+		/* a packet this doesn't handle isn't for anyone else, as receive isn't used in multi-threaded mode */
+		MQTTClient_freePacket(MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc));
 
 		if (rc == SOCKET_ERROR)
 		{
@@ -2862,15 +2983,19 @@ int MQTTClient_receive(MQTTClient handle, char** topicName, int* topicLen, MQTTC
 			  (MQTTClient)(handles->current->content) == handle)
 				break; /* there was an error on the socket we are interested in */
 		}
+		if (m->c->connected == 0)
+			break; /* the session was closed, for instance by a server DISCONNECT */
 		elapsed = MQTTTime_elapsed(start);
 	}
 	while (elapsed < timeout && m->c->messageQueue->count == 0);
 
 	if (m->c->messageQueue->count > 0)
 		rc = MQTTClient_deliverMessage(rc, m, topicName, topicLen, message);
+	else if (m->c->connected == 0)
+		rc = MQTTCLIENT_DISCONNECTED;
 
 	if (rc == SOCKET_ERROR)
-		MQTTClient_disconnect_internal(handle, 0);
+		MQTTClient_disconnect_internal(handle, 0, rc, 0);
 
 exit:
 	FUNC_EXIT_RC(rc);
@@ -2896,13 +3021,14 @@ void MQTTClient_yield(void)
 	do
 	{
 		SOCKET sock = -1;
-		MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc);
+		/* a packet this doesn't handle isn't for anyone else, as yield isn't used in multi-threaded mode */
+		MQTTClient_freePacket(MQTTClient_cycle(&sock, (timeout > elapsed) ? timeout - elapsed : 0L, &rc));
 		Paho_thread_lock_mutex(mqttclient_mutex);
 		if (rc == SOCKET_ERROR && ListFindItem(handles, &sock, clientSockCompare))
 		{
 			MQTTClients* m = (MQTTClient)(handles->current->content);
 			if (m->c->connect_state != DISCONNECTING)
-				MQTTClient_disconnect_internal(m, 0);
+				MQTTClient_disconnect_internal(m, 0, rc, 0);
 		}
 		Paho_thread_unlock_mutex(mqttclient_mutex);
 		elapsed = MQTTTime_elapsed(start);
@@ -3008,9 +3134,22 @@ void MQTTClient_setTraceLevel(enum MQTTCLIENT_TRACE_LEVELS level)
 }
 
 
+static MQTTClient_traceCallback* trace_callback = NULL;
+
+/* The trace callback has a different type from the Log one, so it mustn't be called through a Log_traceCallback pointer */
+static void MQTTClient_traceCallbackAdapter(enum LOG_LEVELS level, const char* message)
+{
+	MQTTClient_traceCallback* callback = trace_callback;
+
+	if (callback)
+		(*callback)((enum MQTTCLIENT_TRACE_LEVELS)level, (char*)message); /* message points to a static, writable buffer */
+}
+
+
 void MQTTClient_setTraceCallback(MQTTClient_traceCallback* callback)
 {
-	Log_setTraceCallback((Log_traceCallback*)callback);
+	trace_callback = callback;
+	Log_setTraceCallback(callback ? MQTTClient_traceCallbackAdapter : NULL);
 }
 
 
@@ -3148,15 +3287,21 @@ static void MQTTClient_writeComplete(SOCKET socket, int rc)
 	FUNC_ENTRY;
 	/* a partial write is now complete for a socket - this will be on a publish*/
 
+	/* called from Socket_getReadySocket, so without mqttclient_mutex: MQTTClient_destroy could be
+	 * freeing the client meanwhile (security report #1307) */
+	Paho_thread_lock_mutex(mqttclient_mutex);
+	if (rc > 0) /* the write is complete, so send any acks queued meanwhile */
+		MQTTProtocol_writeAvailable(socket);
 	MQTTProtocol_checkPendingWrites();
 
 	/* find the client using this socket */
-	if ((found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
+	if (handles && (found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
 	{
 		MQTTClients* m = (MQTTClients*)(found->content);
 
 		m->c->net.lastSent = MQTTTime_now();
 	}
+	Paho_thread_unlock_mutex(mqttclient_mutex);
 	FUNC_EXIT;
 }
 
@@ -3165,10 +3310,13 @@ static void MQTTClient_writeContinue(SOCKET socket)
 {
 	ListElement* found = NULL;
 
-	if ((found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
+	/* as for MQTTClient_writeComplete */
+	Paho_thread_lock_mutex(mqttclient_mutex);
+	if (handles && (found = ListFindItem(handles, &socket, clientSockCompare)) != NULL)
 	{
 		MQTTClients* m = (MQTTClients*)(found->content);
 
 		m->c->net.lastSent = MQTTTime_now();
 	}
+	Paho_thread_unlock_mutex(mqttclient_mutex);
 }

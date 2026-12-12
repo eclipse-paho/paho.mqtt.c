@@ -10,6 +10,13 @@
  * and the Eclipse Distribution License is available at
  *   http://www.eclipse.org/org/documents/edl-v10.php.
  *
+ * AI Disclosure: This file was partly AI-generated. The AI-generated
+ * portions are made available under CC0-1.0 and not subject to the
+ * project's licence. The human contributor has reviewed and verified
+ * that the code is correct.
+ *
+ * SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+ *
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
  *    Ian Craggs - async client updates
@@ -105,7 +112,6 @@ typedef struct
 	char** buffers;    /**> array of byte buffers */
 	size_t* buflens;   /**> array of lengths of buffers */
 	int* frees;        /**> array of flags indicating whether each buffer needs to be freed */
-	uint8_t mask[4];   /**> websocket mask used to mask the buffer data, if any */
 } PacketBuffers;
 
 
@@ -114,7 +120,7 @@ typedef struct
  */
 typedef struct
 {
-	List* connect_pending; /**< list of sockets for which a connect is pending */
+	List* connect_pending; /**< list of sockets for which a TCP connect is pending, or a TLS handshake is waiting to write */
 	List* write_pending; /**< list of sockets for which a write is pending */
 
 #if defined(USE_SELECT)
