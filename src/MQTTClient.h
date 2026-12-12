@@ -53,7 +53,7 @@
  *
  * @brief An MQTT client library in C.
  *
- * Version 1.3.16
+ * Version 1.3.17
  *
  * These pages describe the original more synchronous API which might be
  * considered easier to use.  Some of the calls will block.  For the new
