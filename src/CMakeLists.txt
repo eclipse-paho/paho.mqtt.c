@@ -10,10 +10,18 @@
 #  and the Eclipse Distribution License is available at
 #    http://www.eclipse.org/org/documents/edl-v10.php.
 #
+#  AI Disclosure: This file was partly AI-generated. The AI-generated
+#  portions are made available under CC0-1.0 and not subject to the
+#  project's licence. The human contributor has reviewed and verified
+#  that the code is correct.
+#
+#  SPDX-License-Identifier: EPL-2.0 and CC0-1.0
+#
 #  Contributors:
 #     Rainer Poisel - initial version
 #     Ian Craggs (IBM Corp.) - merge master
 #     Ian Craggs - update for MQTTV5 support
+#     Ian Craggs - hide internal functions on macOS, as on Linux
 #*******************************************************************************/
 
 ## compilation/linkage settings
@@ -75,6 +83,9 @@ elseif(UNIX)
       set(LIBS_SYSTEM "${LIBS_SYSTEM}" uuid)
     endif()
     add_definitions(-D_GNU_SOURCE -fvisibility=hidden)
+  elseif(APPLE)
+    set(LIBS_SYSTEM c pthread)
+    add_definitions(-fvisibility=hidden)
   elseif(CMAKE_SYSTEM_NAME MATCHES "Android")
     set(LIBS_SYSTEM c dl)
   elseif(CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
