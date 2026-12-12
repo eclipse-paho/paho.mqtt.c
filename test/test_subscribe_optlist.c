@@ -30,7 +30,7 @@
  * in MQTT 5. It was freed only after the SUBSCRIBE packet had been sent, so it leaked
  * when the command was freed while still queued, as when the client is destroyed.
  *
- * The test runs its own minimal MQTT 5 server in a thread, which allows one inflight
+ * The test runs its own minimal MQTT 5 server, mqtt_server.c, which allows one inflight
  * message (Receive Maximum 1) and never acknowledges a PUBLISH. A QoS 1 publish then
  * holds back a subscribeMany by flow control, and the client is destroyed with the
  * SUBSCRIBE command still queued. The leak is reported by LeakSanitizer, in a build
@@ -45,29 +45,16 @@
 
 #if defined(_WIN32)
 #include <sys/timeb.h>
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include <winsock2.h> /* WSAStartup */
 #include <windows.h>
-typedef SOCKET sock_t;
-typedef HANDLE thread_t;
-#define BAD_SOCKET INVALID_SOCKET
-#define close_socket closesocket
-#define SHUT_RDWR SD_BOTH
 #define snprintf _snprintf
 #else
 #include <sys/time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
-#include <pthread.h>
 #include <unistd.h>
-typedef int sock_t;
-typedef pthread_t thread_t;
-#define BAD_SOCKET (-1)
-#define close_socket close
 #endif
 
 #include "MQTTAsync.h"
+#include "mqtt_server.h"
 
 void usage(void)
 {
@@ -174,135 +161,35 @@ void myassert(char* filename, int lineno, char* description, int value,
 
 
 /*
- * A minimal MQTT 5 server: it accepts a CONNECT with a CONNACK allowing one inflight
- * message, counts the PUBLISH and SUBSCRIBE packets, and acknowledges none of them.
+ * The test server answers CONNECT with a CONNACK allowing one inflight message, counts
+ * the PUBLISH and SUBSCRIBE packets, and acknowledges none of them.
  */
-struct server
+struct
 {
-	sock_t listen_fd;
-	volatile sock_t fd;        /* the current connection, or BAD_SOCKET */
-	char uri[64];
-	thread_t thread;
+	struct mqtt_server* server;
 	volatile int publishes;    /* PUBLISH packets received */
 	volatile int subscribes;   /* SUBSCRIBE packets received */
 } server;
 
-/* read one packet, returning its first byte in type */
-static int read_packet(sock_t fd, unsigned char* type, unsigned char* buf, int buflen)
+static enum mqtt_server_action on_packet(struct mqtt_server_connection* conn, int header,
+		const unsigned char* body, size_t len, void* context)
 {
-	unsigned char b;
-	int multiplier = 1, got = 0, len = 0;
+	/* success, with the property Receive Maximum (0x21) 1 */
+	static const unsigned char connack[] = {0x00, 0x00, 0x03, 0x21, 0x00, 0x01};
 
-	if (recv(fd, (char*)type, 1, 0) != 1)
-		return -1;
-	do
+	switch (header >> 4)
 	{
-		if (recv(fd, (char*)&b, 1, 0) != 1)
-			return -1;
-		len += (b & 127) * multiplier;
-		multiplier *= 128;
-	} while (b & 128);
-	if (len > buflen)
-		return -1;
-	while (got < len)
-	{
-		int n = (int)recv(fd, (char*)buf + got, len - got, 0);
-		if (n <= 0)
-			return -1;
-		got += n;
+	case 1: /* CONNECT */
+		mqtt_server_send_packet(conn, 0x20, connack, sizeof(connack));
+		return MQTT_SERVER_HANDLED;
+	case 3: /* PUBLISH */
+		server.publishes++;
+		return MQTT_SERVER_HANDLED;
+	case 8: /* SUBSCRIBE */
+		server.subscribes++;
+		return MQTT_SERVER_HANDLED;
 	}
-	return 0;
-}
-
-#if defined(_WIN32)
-static DWORD WINAPI server_thread(LPVOID arg)
-#else
-static void* server_thread(void* arg)
-#endif
-{
-	struct server* s = (struct server*)arg;
-	sock_t fd;
-
-	while ((fd = accept(s->listen_fd, NULL, NULL)) != BAD_SOCKET)
-	{
-		unsigned char type;
-		unsigned char buf[1024];
-
-		s->fd = fd;
-		while (read_packet(fd, &type, buf, sizeof(buf)) == 0)
-		{
-			if ((type >> 4) == 1) /* CONNECT */
-			{
-				/* success, with the property Receive Maximum (0x21) 1 */
-				unsigned char connack[] = {0x20, 0x06, 0x00, 0x00, 0x03, 0x21, 0x00, 0x01};
-
-				send(fd, (char*)connack, sizeof(connack), 0);
-			}
-			else if ((type >> 4) == 3) /* PUBLISH */
-				s->publishes++;
-			else if ((type >> 4) == 8) /* SUBSCRIBE */
-				s->subscribes++;
-			else if ((type >> 4) == 12) /* PINGREQ */
-			{
-				unsigned char pingresp[] = {0xD0, 0x00};
-
-				send(fd, (char*)pingresp, sizeof(pingresp), 0);
-			}
-			else if ((type >> 4) == 14) /* DISCONNECT */
-				break;
-		}
-		s->fd = BAD_SOCKET;
-		close_socket(fd);
-	}
-#if defined(_WIN32)
-	return 0;
-#else
-	return NULL;
-#endif
-}
-
-static int start_server(struct server* s)
-{
-	struct sockaddr_in addr;
-	socklen_t len = sizeof(addr);
-	int on = 1;
-
-	s->fd = BAD_SOCKET;
-	s->publishes = 0;
-	s->subscribes = 0;
-	if ((s->listen_fd = socket(AF_INET, SOCK_STREAM, 0)) == BAD_SOCKET)
-		return -1;
-	setsockopt(s->listen_fd, SOL_SOCKET, SO_REUSEADDR, (char*)&on, sizeof(on));
-	memset(&addr, '\0', sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	addr.sin_port = 0;
-	if (bind(s->listen_fd, (struct sockaddr*)&addr, sizeof(addr)) != 0 ||
-		listen(s->listen_fd, 5) != 0 ||
-		getsockname(s->listen_fd, (struct sockaddr*)&addr, &len) != 0)
-		return -1;
-	snprintf(s->uri, sizeof(s->uri), "tcp://127.0.0.1:%d", ntohs(addr.sin_port));
-#if defined(_WIN32)
-	return ((s->thread = CreateThread(NULL, 0, server_thread, s, 0, NULL)) == NULL) ? -1 : 0;
-#else
-	return pthread_create(&s->thread, NULL, server_thread, s);
-#endif
-}
-
-static void stop_server(struct server* s)
-{
-	sock_t fd = s->fd;
-
-	if (fd != BAD_SOCKET)
-		shutdown(fd, SHUT_RDWR);
-	shutdown(s->listen_fd, SHUT_RDWR);
-	close_socket(s->listen_fd);
-#if defined(_WIN32)
-	WaitForSingleObject(s->thread, INFINITE);
-	CloseHandle(s->thread);
-#else
-	pthread_join(s->thread, NULL);
-#endif
+	return MQTT_SERVER_DEFAULT;
 }
 
 
@@ -378,12 +265,13 @@ int test_queued_subscribe_many(void)
 	MyLog(LOGA_INFO, "Starting %s", testname);
 	memset(&results, '\0', sizeof(results));
 
-	rc = start_server(&server);
-	assert("server started", rc == 0, "rc was %d\n", rc);
-	if (rc != 0)
+	server.publishes = server.subscribes = 0;
+	server.server = mqtt_server_start(on_packet, NULL);
+	assert("server started", server.server != NULL, "server %p\n", (void*)server.server);
+	if (server.server == NULL)
 		goto exit;
 
-	rc = MQTTAsync_createWithOptions(&c, server.uri, "subscribe_optlist", MQTTCLIENT_PERSISTENCE_NONE,
+	rc = MQTTAsync_createWithOptions(&c, mqtt_server_uri(server.server), "subscribe_optlist", MQTTCLIENT_PERSISTENCE_NONE,
 			NULL, &createOpts);
 	assert("good rc from create", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
 	if (rc != MQTTASYNC_SUCCESS)
@@ -436,7 +324,8 @@ destroy:
 				"subscribe onSuccess called %d times\n", results.subscribe_success);
 	}
 stop:
-	stop_server(&server);
+	mqtt_server_stop(server.server);
+	server.server = NULL;
 exit:
 	MyLog(LOGA_INFO, "%s: test %s. %d tests run, %d failures.",
 			(failures == 0) ? "passed" : "failed", testname, tests, failures);
