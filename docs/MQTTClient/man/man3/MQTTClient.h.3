@@ -1,4 +1,4 @@
-.TH "MQTTClient.h" 3 "Fri Feb 20 2026 15:12:33" "Paho MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTClient.h" 3 "Sun Dec 13 2026 20:48:46" "Paho MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -324,7 +324,7 @@ Return code: A NULL parameter has been supplied when this is invalid\&.
 .SS "#define MQTTCLIENT_TOPICNAME_TRUNCATED   \-7"
 Return code: The topic has been truncated (the topic string includes embedded NULL characters)\&. String functions will not access the full topic\&. Use the topic length value to access the full topic\&. 
 .SS "#define MQTTCLIENT_BAD_STRUCTURE   \-8"
-Return code: A structure parameter does not have the correct eyecatcher and version number\&. 
+Return code: A structure parameter does not have the correct eyecatcher and version number, or a string or binary field, such as a topic, client ID, user name, password, will payload or property value, is longer than the 65535 bytes that MQTT allows\&. 
 .SS "#define MQTTCLIENT_BAD_QOS   \-9"
 Return code: A QoS value that falls outside of the acceptable range (0,1,2) 
 .SS "#define MQTTCLIENT_SSL_NOT_SUPPORTED   \-10"
@@ -668,7 +668,7 @@ This function attempts to connect a previously-created client (see \fBMQTTClient
 .PP
 \fBReturns\fP
 .RS 4
-\fBMQTTCLIENT_SUCCESS\fP if the client successfully connects to the server\&. An error code is returned if the client was unable to connect to the server\&. Error codes greater than 0 are returned by the MQTT protocol:
+\fBMQTTCLIENT_SUCCESS\fP if the client successfully connects to the server\&. An error code is returned if the client was unable to connect to the server\&. \fBMQTTCLIENT_WRONG_MQTT_VERSION\fP is returned if the client was created for MQTT version 5\&.0, or if the options ask for MQTT version 5\&.0\&. For MQTT version 5\&.0, create the client with \fBMQTTClient_createWithOptions()\fP and connect with \fBMQTTClient_connect5()\fP\&. Error codes greater than 0 are returned by the MQTT protocol:
 .br
 
 .br

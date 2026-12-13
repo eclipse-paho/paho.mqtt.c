@@ -1,4 +1,4 @@
-.TH "MQTTClient_willOptions" 3 "Fri Feb 20 2026 15:12:33" "Paho MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTClient_willOptions" 3 "Sun Dec 13 2026 20:48:46" "Paho MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -8,6 +8,13 @@ MQTTClient_willOptions
 .PP
 .PP
 \fR#include <MQTTClient\&.h>\fP
+.SS "Data Structures"
+
+.in +1c
+.ti -1c
+.RI "struct \fB[struct]\&.payload\fP"
+.br
+.in -1c
 .SS "Data Fields"
 
 .in +1c
@@ -30,16 +37,7 @@ MQTTClient_willOptions
 .RI "int \fBqos\fP"
 .br
 .ti -1c
-.RI "struct {"
-.br
-.ti -1c
-.RI "   int \fBlen\fP"
-.br
-.ti -1c
-.RI "   const void * \fBdata\fP"
-.br
-.ti -1c
-.RI "} \fBpayload\fP"
+.RI "\fBstruct \fP \fBpayload\fP"
 .br
 .in -1c
 .SH "Detailed Description"
@@ -59,12 +57,8 @@ The LWT payload in string form\&.
 The retained flag for the LWT message (see \fBMQTTClient_message\&.retained\fP)\&. 
 .SS "int qos"
 The quality of service setting for the LWT message (see \fBMQTTClient_message\&.qos\fP and \fBQuality of service\fP)\&. 
-.SS "int len"
-binary payload length 
-.SS "const void* data"
-binary payload data 
-.SS "struct  { \&.\&.\&. }  payload"
-The LWT payload in binary form\&. This is only checked and used if the message option is NULL 
+.SS "struct \fBMQTTClient_willOptions::[struct]\&.payload\fP payload"
+
 
 .SH "Author"
 .PP 

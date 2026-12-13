@@ -1,4 +1,4 @@
-.TH "MQTTAsync_connectOptions" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTAsync_connectOptions" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -8,6 +8,13 @@ MQTTAsync_connectOptions
 .PP
 .PP
 \fR#include <MQTTAsync\&.h>\fP
+.SS "Data Structures"
+
+.in +1c
+.ti -1c
+.RI "struct \fB[struct]\&.binarypwd\fP"
+.br
+.in -1c
 .SS "Data Fields"
 
 .in +1c
@@ -72,16 +79,7 @@ MQTTAsync_connectOptions
 .RI "int \fBmaxRetryInterval\fP"
 .br
 .ti -1c
-.RI "struct {"
-.br
-.ti -1c
-.RI "   int \fBlen\fP"
-.br
-.ti -1c
-.RI "   const void * \fBdata\fP"
-.br
-.ti -1c
-.RI "} \fBbinarypwd\fP"
+.RI "\fBstruct \fP \fBbinarypwd\fP"
 .br
 .ti -1c
 .RI "int \fBcleanstart\fP"
@@ -138,7 +136,13 @@ This is a boolean value\&. The cleansession setting controls the behaviour of bo
 .PP
 When cleansession is true, the state information is discarded at connect and disconnect\&. Setting cleansession to false keeps the state information\&. When you connect an MQTT client application with \fBMQTTAsync_connect()\fP, the client identifies the connection using the client identifier and the address of the server\&. The server checks whether session information for this client has been saved from a previous connection to the server\&. If a previous session still exists, and cleansession=true, then the previous session information at the client and server is cleared\&. If cleansession=false, the previous session is resumed\&. If no previous session exists, a new session is started\&. 
 .SS "int maxInflight"
-This controls how many messages can be in-flight simultaneously\&. 
+This controls how many QoS > 0 messages can be in-flight simultaneously\&.
+
+.PP
+For MQTT 5\&.0, this becomes the \fBMQTTPROPERTY_CODE_RECEIVE_MAXIMUM\fP property and is sent with the CONNECT packet\&. The Server Receive Maximum is sent from the server and is independent of this value\&.
+
+.PP
+For MQTT 3\&.1\&.1, this controls both outbound and inbound maximum number of concurrent QoS 1 and 2 messages\&. 
 .SS "\fBMQTTAsync_willOptions\fP* will"
 This is a pointer to an \fBMQTTAsync_willOptions\fP structure\&. If your application does not make use of the Last Will and Testament feature, set this pointer to NULL\&. 
 .SS "const char* username"
@@ -174,7 +178,10 @@ An array of null-terminated strings specifying the servers to
 
 .fi
 .PP
- which the client will connect\&. Each string takes the form \fIprotocol://host:port\fP\&. \fIprotocol\fP must be \fItcp\fP, \fIssl\fP, \fItls\fP, \fIws\fP or \fIwss\fP\&. The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library is linked with\&. For \fIhost\fP, you can specify either an IP address or a domain name\&. For instance, to connect to a server running on the local machines with the default MQTT port, specify \fItcp://localhost:1883\fP\&. 
+ which the client will connect\&. Each string takes the form \fIprotocol://host:port\fP\&. \fIprotocol\fP must be \fItcp\fP, \fIssl\fP, \fItls\fP, \fIws\fP or \fIwss\fP\&. The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library is linked with\&. \fBMQTTAsync_connect()\fP returns \fBMQTTASYNC_BAD_PROTOCOL\fP if a protocol isn't supported, and \fBMQTTASYNC_NULL_PARAMETER\fP if a TLS URI is given without \fBssl\fP\&. Each server is connected to with the transport of its own protocol\&. For \fIhost\fP, you can specify either an IP address or a domain name\&. For instance, to connect to a server running on the local machines with the default MQTT port, specify \fItcp://localhost:1883\fP\&.
+
+.PP
+The servers are tried in order, from the first, until a connection succeeds\&. If an established connection is lost, the servers after the one it was to are tried\&. A reconnect, whether by \fBMQTTAsync_reconnect()\fP or automatic reconnect, tries them all again from the first\&. 
 .SS "int MQTTVersion"
 Sets the version of MQTT to be used on the connect\&. MQTTVERSION_DEFAULT (0) = default: start with 3\&.1\&.1, and if that fails, fall back to 3\&.1 MQTTVERSION_3_1 (3) = only try version 3\&.1 MQTTVERSION_3_1_1 (4) = only try version 3\&.1\&.1 
 .SS "int automaticReconnect"
@@ -183,12 +190,8 @@ Reconnect automatically in the case of a connection being lost\&. 0=false, 1=tru
 The minimum automatic reconnect retry interval in seconds\&. Doubled on each failed retry\&. 
 .SS "int maxRetryInterval"
 The maximum automatic reconnect retry interval in seconds\&. The doubling stops here on failed retries\&. 
-.SS "int len"
-binary password length 
-.SS "const void* data"
-binary password data 
-.SS "struct  { \&.\&.\&. }  binarypwd"
-Optional binary password\&. Only checked and used if the password option is NULL 
+.SS "struct \fBMQTTAsync_connectOptions::[struct]\&.binarypwd\fP binarypwd"
+
 .SS "int cleanstart"
 
 .SS "\fBMQTTProperties\fP* connectProperties"

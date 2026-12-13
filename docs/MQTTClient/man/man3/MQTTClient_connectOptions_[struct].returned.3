@@ -1,0 +1,36 @@
+.TH "MQTTClient_connectOptions::[struct].returned" 3 "Sun Dec 13 2026 20:48:46" "Paho MQTT C Client Library" \" -*- nroff -*-
+.ad l
+.nh
+.SH NAME
+MQTTClient_connectOptions::[struct].returned
+.SH SYNOPSIS
+.br
+.PP
+.SS "Data Fields"
+
+.in +1c
+.ti -1c
+.RI "const char * \fBserverURI\fP"
+.br
+.ti -1c
+.RI "int \fBMQTTVersion\fP"
+.br
+.ti -1c
+.RI "int \fBsessionPresent\fP"
+.br
+.in -1c
+.SH "Detailed Description"
+.PP 
+Returned from the connect when the MQTT version used to connect is 3\&.1\&.1 
+.SH "Field Documentation"
+.PP 
+.SS "const char* serverURI"
+the serverURI connected to 
+.SS "int MQTTVersion"
+the MQTT version used to connect with 
+.SS "int sessionPresent"
+if the MQTT version is 3\&.1\&.1, the value of sessionPresent returned in the connack 
+
+.SH "Author"
+.PP 
+Generated automatically by Doxygen for Paho MQTT C Client Library from the source code\&.

@@ -42,10 +42,11 @@ var searchData=
   ['mqttproperties_5fgetpropertyat_39',['MQTTProperties_getPropertyAt',['../_m_q_t_t_properties_8h.html#a345b64fc33afd05148aa018c24c42c80',1,'MQTTProperties.h']]],
   ['mqttproperties_5fhasproperty_40',['MQTTProperties_hasProperty',['../_m_q_t_t_properties_8h.html#abde30a2a44f41c649bd84f4d1467b72c',1,'MQTTProperties.h']]],
   ['mqttproperties_5flen_41',['MQTTProperties_len',['../_m_q_t_t_properties_8h.html#a2850f38d4ff89af52999fdc42cdff6fa',1,'MQTTProperties.h']]],
-  ['mqttproperties_5fpropertycount_42',['MQTTProperties_propertyCount',['../_m_q_t_t_properties_8h.html#ac7ea96a57ad09e9d0fc3203d008f52aa',1,'MQTTProperties.h']]],
-  ['mqttproperties_5fread_43',['MQTTProperties_read',['../_m_q_t_t_properties_8h.html#afcb874dfcc9f0eaa0b063e2fad740871',1,'MQTTProperties.h']]],
-  ['mqttproperties_5fwrite_44',['MQTTProperties_write',['../_m_q_t_t_properties_8h.html#ade0027a4e571bd288fe40271ff7aa497',1,'MQTTProperties.h']]],
-  ['mqttproperty_5fgettype_45',['MQTTProperty_getType',['../_m_q_t_t_properties_8h.html#a7d30ad0520bc9b9366e700d4b493b173',1,'MQTTProperties.h']]],
-  ['mqttpropertyname_46',['MQTTPropertyName',['../_m_q_t_t_properties_8h.html#a69d277e6a0f27a05279eca2736e09840',1,'MQTTProperties.h']]],
-  ['mqttreasoncode_5ftostring_47',['MQTTReasonCode_toString',['../_m_q_t_t_reason_codes_8h.html#a385737b840eb180f35b9a714ea295ceb',1,'MQTTReasonCodes.h']]]
+  ['mqttproperties_5flengthsvalid_42',['MQTTProperties_lengthsValid',['../_m_q_t_t_properties_8h.html#a9daca254b7d912be78c0a80cd50f4e53',1,'MQTTProperties.h']]],
+  ['mqttproperties_5fpropertycount_43',['MQTTProperties_propertyCount',['../_m_q_t_t_properties_8h.html#ac7ea96a57ad09e9d0fc3203d008f52aa',1,'MQTTProperties.h']]],
+  ['mqttproperties_5fread_44',['MQTTProperties_read',['../_m_q_t_t_properties_8h.html#afcb874dfcc9f0eaa0b063e2fad740871',1,'MQTTProperties.h']]],
+  ['mqttproperties_5fwrite_45',['MQTTProperties_write',['../_m_q_t_t_properties_8h.html#ade0027a4e571bd288fe40271ff7aa497',1,'MQTTProperties.h']]],
+  ['mqttproperty_5fgettype_46',['MQTTProperty_getType',['../_m_q_t_t_properties_8h.html#a7d30ad0520bc9b9366e700d4b493b173',1,'MQTTProperties.h']]],
+  ['mqttpropertyname_47',['MQTTPropertyName',['../_m_q_t_t_properties_8h.html#a69d277e6a0f27a05279eca2736e09840',1,'MQTTProperties.h']]],
+  ['mqttreasoncode_5ftostring_48',['MQTTReasonCode_toString',['../_m_q_t_t_reason_codes_8h.html#a385737b840eb180f35b9a714ea295ceb',1,'MQTTReasonCodes.h']]]
 ];

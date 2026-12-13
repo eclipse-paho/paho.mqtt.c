@@ -1,4 +1,4 @@
-.TH "MQTTProperties.h" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTProperties.h" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -68,6 +68,9 @@ MQTTProperties.h
 .br
 .ti -1c
 .RI "int \fBMQTTProperties_write\fP (char **pptr, const \fBMQTTProperties\fP *properties)"
+.br
+.ti -1c
+.RI "int \fBMQTTProperties_lengthsValid\fP (const \fBMQTTProperties\fP *properties)"
 .br
 .ti -1c
 .RI "int \fBMQTTProperties_read\fP (\fBMQTTProperties\fP *properties, char **pptr, char *enddata)"
@@ -273,7 +276,7 @@ Add a property pointer to the property array\&. Memory is allocated in this func
 .PP
 \fBReturns\fP
 .RS 4
-0 on success, -1 on failure\&. 
+0 on success, otherwise a negative value: MQTT_INVALID_PROPERTY_ID for an unknown property, MQTTCLIENT_BAD_STRUCTURE or MQTTASYNC_BAD_STRUCTURE (both -8) for a string or binary value longer than 65535 bytes, or -99 if memory couldn't be allocated\&. 
 .RE
 .PP
 
@@ -290,6 +293,20 @@ Serialize the given property list to a character buffer, e\&.g\&. for writing to
 \fBReturns\fP
 .RS 4
 whether the write succeeded or not: number of bytes written, or < 0 on failure\&. 
+.RE
+.PP
+
+.SS "int MQTTProperties_lengthsValid (const \fBMQTTProperties\fP * properties)"
+Are all the string and binary values in a property list short enough for their 2-byte length fields? 
+.PP
+\fBParameters\fP
+.RS 4
+\fIproperties\fP pointer to the property list, can be NULL 
+.RE
+.PP
+\fBReturns\fP
+.RS 4
+1 if they are, or there are none, otherwise 0 
 .RE
 .PP
 

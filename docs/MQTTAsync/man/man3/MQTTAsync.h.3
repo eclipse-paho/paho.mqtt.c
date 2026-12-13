@@ -1,4 +1,4 @@
-.TH "MQTTAsync.h" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTAsync.h" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -163,10 +163,10 @@ MQTTAsync.h
 .RI "#define \fBMQTTAsync_callOptions_initializer\fP   \fBMQTTAsync_responseOptions_initializer\fP"
 .br
 .ti -1c
-.RI "#define \fBMQTTAsync_createOptions_initializer\fP   { {'M', 'Q', 'C', 'O'}, 2, 0, 100, \fBMQTTVERSION_DEFAULT\fP, 0, 0, 1, 1}"
+.RI "#define \fBMQTTAsync_createOptions_initializer\fP   { {'M', 'Q', 'C', 'O'}, 3, 0, 100, \fBMQTTVERSION_DEFAULT\fP, 0, 0, 1, 1}"
 .br
 .ti -1c
-.RI "#define \fBMQTTAsync_createOptions_initializer5\fP   { {'M', 'Q', 'C', 'O'}, 2, 0, 100, \fBMQTTVERSION_5\fP, 0, 0, 1, 1}"
+.RI "#define \fBMQTTAsync_createOptions_initializer5\fP   { {'M', 'Q', 'C', 'O'}, 3, 0, 100, \fBMQTTVERSION_5\fP, 0, 0, 1, 1}"
 .br
 .ti -1c
 .RI "#define \fBMQTTAsync_willOptions_initializer\fP   { {'M', 'Q', 'T', 'W'}, 1, NULL, NULL, 0, 0, { 0, NULL } }"
@@ -386,7 +386,7 @@ Return code: A NULL parameter has been supplied when this is invalid\&.
 .SS "#define MQTTASYNC_TOPICNAME_TRUNCATED   \-7"
 Return code: The topic has been truncated (the topic string includes embedded NULL characters)\&. String functions will not access the full topic\&. Use the topic length value to access the full topic\&. 
 .SS "#define MQTTASYNC_BAD_STRUCTURE   \-8"
-Return code: A structure parameter does not have the correct eyecatcher and version number\&. 
+Return code: A structure parameter does not have the correct eyecatcher and version number, or a string or binary field, such as a topic, client ID, user name, password, will payload or property value, is longer than the 65535 bytes that MQTT allows\&. 
 .SS "#define MQTTASYNC_BAD_QOS   \-9"
 Return code: A qos parameter is not 0, 1 or 2 
 .SS "#define MQTTASYNC_NO_MORE_MSGIDS   \-10"
@@ -444,9 +444,9 @@ Bad return code from subscribe, as defined in the 3\&.1\&.1 specification
 
 .SS "#define MQTTAsync_callOptions_initializer   \fBMQTTAsync_responseOptions_initializer\fP"
 
-.SS "#define MQTTAsync_createOptions_initializer   { {'M', 'Q', 'C', 'O'}, 2, 0, 100, \fBMQTTVERSION_DEFAULT\fP, 0, 0, 1, 1}"
+.SS "#define MQTTAsync_createOptions_initializer   { {'M', 'Q', 'C', 'O'}, 3, 0, 100, \fBMQTTVERSION_DEFAULT\fP, 0, 0, 1, 1}"
 
-.SS "#define MQTTAsync_createOptions_initializer5   { {'M', 'Q', 'C', 'O'}, 2, 0, 100, \fBMQTTVERSION_5\fP, 0, 0, 1, 1}"
+.SS "#define MQTTAsync_createOptions_initializer5   { {'M', 'Q', 'C', 'O'}, 3, 0, 100, \fBMQTTVERSION_5\fP, 0, 0, 1, 1}"
 
 .SS "#define MQTTAsync_willOptions_initializer   { {'M', 'Q', 'T', 'W'}, 1, NULL, NULL, 0, 0, { 0, NULL } }"
 
@@ -495,16 +495,16 @@ Initializer for connect options for MQTT 5\&.0 WebSockets connections\&. The kee
 .SS "#define MQTTAsync_disconnectOptions_initializer"
 \fBValue:\fP
 .nf
-        { {'M', 'Q', 'T', 'D'}, 0, 0, NULL, NULL, NULL,\\
-        MQTTProperties_initializer, MQTTREASONCODE_SUCCESS, NULL, NULL }
+{ {'M', 'Q', 'T', 'D'}, 0, 0, NULL, NULL, NULL,\\
+MQTTProperties_initializer, MQTTREASONCODE_SUCCESS, NULL, NULL }
 .PP
 .fi
 
 .SS "#define MQTTAsync_disconnectOptions_initializer5"
 \fBValue:\fP
 .nf
-        { {'M', 'Q', 'T', 'D'}, 1, 0, NULL, NULL, NULL,\\
-        MQTTProperties_initializer, MQTTREASONCODE_SUCCESS, NULL, NULL }
+{ {'M', 'Q', 'T', 'D'}, 1, 0, NULL, NULL, NULL,\\
+MQTTProperties_initializer, MQTTREASONCODE_SUCCESS, NULL, NULL }
 .PP
 .fi
 
@@ -895,7 +895,7 @@ Sets the \fBMQTTAsync_connected()\fP callback function for a client\&.
 .PP
 
 .SS "int MQTTAsync_reconnect (\fBMQTTAsync\fP handle)\fR [extern]\fP"
-Reconnects a client with the previously used connect options\&. Connect must have previously been called for this to work\&. 
+Reconnects a client with the previously used connect options\&. Connect must have previously been called for this to work\&. If the connect options included a list of serverURIs, they are tried in order from the first, as they are by \fBMQTTAsync_connect()\fP\&. 
 .PP
 \fBParameters\fP
 .RS 4
@@ -960,7 +960,7 @@ This function attempts to connect a previously-created client (see \fBMQTTAsync_
 .PP
 \fBReturns\fP
 .RS 4
-\fBMQTTASYNC_SUCCESS\fP if the client connect request was accepted\&. If the client was unable to connect to the server, an error code is returned via the onFailure callback, if set\&. Error codes greater than 0 are returned by the MQTT protocol:
+\fBMQTTASYNC_SUCCESS\fP if the client connect request was accepted\&. \fBMQTTASYNC_COMMAND_IGNORED\fP if a connect is already in progress, from when it is accepted until its onSuccess or onFailure callback is called, in which case the options of this call are not used\&. A connect can be made from those callbacks\&. If the client was unable to connect to the server, an error code is returned via the onFailure callback, if set\&. Error codes greater than 0 are returned by the MQTT protocol:
 .br
 
 .br
@@ -1099,9 +1099,9 @@ This function attempts to publish a message to a given topic (see also \fBMQTTAs
 .br
 \fIdestinationName\fP The topic associated with this message\&. 
 .br
-\fIpayloadlen\fP The length of the payload in bytes\&. 
+\fIpayloadlen\fP The length of the payload in bytes\&. It can be 0, for an empty message\&. 
 .br
-\fIpayload\fP A pointer to the byte array payload of the message\&. 
+\fIpayload\fP A pointer to the byte array payload of the message\&. It can be NULL if payloadlen is 0\&. 
 .br
 \fIqos\fP The \fBQuality of service\fP of the message\&. 
 .br
@@ -1112,7 +1112,7 @@ This function attempts to publish a message to a given topic (see also \fBMQTTAs
 .PP
 \fBReturns\fP
 .RS 4
-\fBMQTTASYNC_SUCCESS\fP if the message is accepted for publication\&. An error code is returned if there was a problem accepting the message\&. 
+\fBMQTTASYNC_SUCCESS\fP if the message is accepted for publication\&. \fBMQTTASYNC_NULL_PARAMETER\fP if payload is NULL and payloadlen is not 0, and \fBMQTTASYNC_FAILURE\fP if payloadlen is negative\&. An error code is returned if there was a problem accepting the message\&. 
 .RE
 .PP
 
@@ -1125,7 +1125,7 @@ This function attempts to publish a message to a given topic (see also MQTTAsync
 .br
 \fIdestinationName\fP The topic associated with this message\&. 
 .br
-\fImsg\fP A pointer to a valid \fBMQTTAsync_message\fP structure containing the payload and attributes of the message to be published\&. 
+\fImsg\fP A pointer to a valid \fBMQTTAsync_message\fP structure containing the payload and attributes of the message to be published\&. The payload is checked as for \fBMQTTAsync_send()\fP\&. 
 .br
 \fIresponse\fP A pointer to an \fBMQTTAsync_responseOptions\fP structure\&. Used to set callback functions\&. 
 .RE
@@ -1172,7 +1172,7 @@ Waits for a request corresponding to a token to complete\&. This only works for 
 .PP
 \fBReturns\fP
 .RS 4
-\fBMQTTASYNC_SUCCESS\fP if the request has been completed in the time allocated, \fBMQTTASYNC_FAILURE\fP or \fBMQTTASYNC_DISCONNECTED\fP if not\&. 
+\fBMQTTASYNC_SUCCESS\fP if the request has been completed in the time allocated, \fBMQTTASYNC_FAILURE\fP or \fBMQTTASYNC_DISCONNECTED\fP if not\&. Called within a callback, it doesn't wait, and returns \fBMQTTASYNC_FAILURE\fP if the request hasn't completed yet\&. 
 .RE
 .PP
 
@@ -1204,7 +1204,7 @@ This function is used to allocate memory to be used or freed by the MQTT C clien
 .PP
 
 .SS "void MQTTAsync_destroy (\fBMQTTAsync\fP * handle)\fR [extern]\fP"
-This function frees the memory allocated to an MQTT client (see \fBMQTTAsync_create()\fP)\&. It should be called when the client is no longer required\&. 
+This function frees the memory allocated to an MQTT client (see \fBMQTTAsync_create()\fP)\&. It should be called when the client is no longer required\&. Requests that are still outstanding fail with \fBMQTTASYNC_OPERATION_INCOMPLETE\fP, and their onFailure or onFailure5 callbacks are called before this function returns\&. A new request made from one of these callbacks, such as a reconnect, fails, as the client is being destroyed\&. 
 .PP
 \fBParameters\fP
 .RS 4

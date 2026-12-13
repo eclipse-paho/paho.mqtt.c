@@ -1,22 +1,12 @@
 var searchData=
 [
-  ['mqttasync_5fconnectdata_0',['MQTTAsync_connectData',['../struct_m_q_t_t_async__connect_data.html',1,'']]],
-  ['mqttasync_5fconnectoptions_1',['MQTTAsync_connectOptions',['../struct_m_q_t_t_async__connect_options.html',1,'']]],
-  ['mqttasync_5fcreateoptions_2',['MQTTAsync_createOptions',['../struct_m_q_t_t_async__create_options.html',1,'']]],
-  ['mqttasync_5fdisconnectoptions_3',['MQTTAsync_disconnectOptions',['../struct_m_q_t_t_async__disconnect_options.html',1,'']]],
-  ['mqttasync_5ffailuredata_4',['MQTTAsync_failureData',['../struct_m_q_t_t_async__failure_data.html',1,'']]],
-  ['mqttasync_5ffailuredata5_5',['MQTTAsync_failureData5',['../struct_m_q_t_t_async__failure_data5.html',1,'']]],
-  ['mqttasync_5finit_5foptions_6',['MQTTAsync_init_options',['../struct_m_q_t_t_async__init__options.html',1,'']]],
-  ['mqttasync_5fmessage_7',['MQTTAsync_message',['../struct_m_q_t_t_async__message.html',1,'']]],
-  ['mqttasync_5fnamevalue_8',['MQTTAsync_nameValue',['../struct_m_q_t_t_async__name_value.html',1,'']]],
-  ['mqttasync_5fresponseoptions_9',['MQTTAsync_responseOptions',['../struct_m_q_t_t_async__response_options.html',1,'']]],
-  ['mqttasync_5fssloptions_10',['MQTTAsync_SSLOptions',['../struct_m_q_t_t_async___s_s_l_options.html',1,'']]],
-  ['mqttasync_5fsuccessdata_11',['MQTTAsync_successData',['../struct_m_q_t_t_async__success_data.html',1,'']]],
-  ['mqttasync_5fsuccessdata5_12',['MQTTAsync_successData5',['../struct_m_q_t_t_async__success_data5.html',1,'']]],
-  ['mqttasync_5fwilloptions_13',['MQTTAsync_willOptions',['../struct_m_q_t_t_async__will_options.html',1,'']]],
-  ['mqttclient_5fpersistence_14',['MQTTClient_persistence',['../struct_m_q_t_t_client__persistence.html',1,'']]],
-  ['mqttlenstring_15',['MQTTLenString',['../struct_m_q_t_t_len_string.html',1,'']]],
-  ['mqttproperties_16',['MQTTProperties',['../struct_m_q_t_t_properties.html',1,'']]],
-  ['mqttproperty_17',['MQTTProperty',['../struct_m_q_t_t_property.html',1,'']]],
-  ['mqttsubscribe_5foptions_18',['MQTTSubscribe_options',['../struct_m_q_t_t_subscribe__options.html',1,'']]]
+  ['_5bstruct_5d_2ealt_2econnect_0',['[struct].alt.connect',['../struct_m_q_t_t_async__success_data5_1_1_0fstruct_0e_8alt_8connect.html',1,'MQTTAsync_successData5::[struct].alt.connect'],['../struct_m_q_t_t_async__success_data_1_1_0fstruct_0e_8alt_8connect.html',1,'MQTTAsync_successData::[struct].alt.connect']]],
+  ['_5bstruct_5d_2ealt_2epub_1',['[struct].alt.pub',['../struct_m_q_t_t_async__success_data5_1_1_0fstruct_0e_8alt_8pub.html',1,'MQTTAsync_successData5::[struct].alt.pub'],['../struct_m_q_t_t_async__success_data_1_1_0fstruct_0e_8alt_8pub.html',1,'MQTTAsync_successData::[struct].alt.pub']]],
+  ['_5bstruct_5d_2ealt_2esub_2',['[struct].alt.sub',['../struct_m_q_t_t_async__success_data5_1_1_0fstruct_0e_8alt_8sub.html',1,'MQTTAsync_successData5::[union].alt']]],
+  ['_5bstruct_5d_2ealt_2eunsub_3',['[struct].alt.unsub',['../struct_m_q_t_t_async__success_data5_1_1_0fstruct_0e_8alt_8unsub.html',1,'MQTTAsync_successData5::[union].alt']]],
+  ['_5bstruct_5d_2ebinarypwd_4',['[struct].binarypwd',['../struct_m_q_t_t_async__connect_data_1_1_0fstruct_0e_8binarypwd.html',1,'MQTTAsync_connectData::[struct].binarypwd'],['../struct_m_q_t_t_async__connect_options_1_1_0fstruct_0e_8binarypwd.html',1,'MQTTAsync_connectOptions::[struct].binarypwd']]],
+  ['_5bstruct_5d_2epayload_5',['[struct].payload',['../struct_m_q_t_t_async__will_options_1_1_0fstruct_0e_8payload.html',1,'MQTTAsync_willOptions']]],
+  ['_5bstruct_5d_2evalue_2e_5f_5funnamed0_5f_5f_6',['[struct].value.__unnamed0__',['../struct_m_q_t_t_property_1_1_0fstruct_0e_8value_8____unnamed0____.html',1,'MQTTProperty::[union].value']]],
+  ['_5bunion_5d_2ealt_7',['[union].alt',['../union_m_q_t_t_async__success_data5_1_1_0funion_0e_8alt.html',1,'MQTTAsync_successData5::[union].alt'],['../union_m_q_t_t_async__success_data_1_1_0funion_0e_8alt.html',1,'MQTTAsync_successData::[union].alt']]],
+  ['_5bunion_5d_2evalue_8',['[union].value',['../union_m_q_t_t_property_1_1_0funion_0e_8value.html',1,'MQTTProperty']]]
 ];

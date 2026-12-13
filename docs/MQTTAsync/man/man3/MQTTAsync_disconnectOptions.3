@@ -1,4 +1,4 @@
-.TH "MQTTAsync_disconnectOptions" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTAsync_disconnectOptions" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -50,7 +50,7 @@ Options for the \fBMQTTAsync_disconnect\fP call
 .SS "char struct_id[4]"
 The eyecatcher for this structure\&. Must be MQTD\&. 
 .SS "int struct_version"
-The version number of this structure\&. Must be 0 or 1\&. 0 signifies no V5 properties 
+The version number of this structure\&. Must be 0 or 1\&. 0 signifies no V5 properties or reason code\&. onSuccess5 and onFailure5 are used with either version\&. 
 .SS "int timeout"
 The client delays disconnection for up to this time (in milliseconds) in order to allow in-flight message transfers to complete\&. 
 .SS "\fBMQTTAsync_onSuccess\fP* onSuccess"

@@ -1,0 +1,51 @@
+.TH "MQTTAsync_successData::[union].alt" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.ad l
+.nh
+.SH NAME
+MQTTAsync_successData::[union].alt
+.SH SYNOPSIS
+.br
+.PP
+.SS "Data Structures"
+
+.in +1c
+.ti -1c
+.RI "struct \fB[struct]\&.alt\&.pub\fP"
+.br
+.ti -1c
+.RI "struct \fB[struct]\&.alt\&.connect\fP"
+.br
+.in -1c
+.SS "Data Fields"
+
+.in +1c
+.ti -1c
+.RI "int \fBqos\fP"
+.br
+.ti -1c
+.RI "int * \fBqosList\fP"
+.br
+.ti -1c
+.RI "\fBstruct \fP \fBpub\fP"
+.br
+.ti -1c
+.RI "\fBstruct \fP \fBconnect\fP"
+.br
+.in -1c
+.SH "Detailed Description"
+.PP 
+A union of the different values that can be returned for subscribe, unsubscribe and publish\&. 
+.SH "Field Documentation"
+.PP 
+.SS "int qos"
+For subscribe, the granted QoS of the subscription returned by the server\&. Also for subscribeMany, if only 1 subscription was requested\&. 
+.SS "int* qosList"
+For subscribeMany, if more than one subscription was requested, the list of granted QoSs of the subscriptions returned by the server, one for each subscription requested, in the same order\&. If the server returns a different number, onFailure is called instead of onSuccess\&. 
+.SS "struct \fBMQTTAsync_successData::[struct]\&.alt\&.pub\fP pub"
+
+.SS "struct \fBMQTTAsync_successData::[struct]\&.alt\&.connect\fP connect"
+
+
+.SH "Author"
+.PP 
+Generated automatically by Doxygen for Paho Asynchronous MQTT C Client Library from the source code\&.

@@ -1,4 +1,4 @@
-.TH "MQTTAsync_connectData" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTAsync_connectData" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -8,6 +8,13 @@ MQTTAsync_connectData
 .PP
 .PP
 \fR#include <MQTTAsync\&.h>\fP
+.SS "Data Structures"
+
+.in +1c
+.ti -1c
+.RI "struct \fB[struct]\&.binarypwd\fP"
+.br
+.in -1c
 .SS "Data Fields"
 
 .in +1c
@@ -21,16 +28,7 @@ MQTTAsync_connectData
 .RI "const char * \fBusername\fP"
 .br
 .ti -1c
-.RI "struct {"
-.br
-.ti -1c
-.RI "   int \fBlen\fP"
-.br
-.ti -1c
-.RI "   const void * \fBdata\fP"
-.br
-.ti -1c
-.RI "} \fBbinarypwd\fP"
+.RI "\fBstruct \fP \fBbinarypwd\fP"
 .br
 .in -1c
 .SH "Detailed Description"
@@ -44,12 +42,8 @@ The eyecatcher for this structure\&. Will be MQCD\&.
 The version number of this structure\&. Will be 0 
 .SS "const char* username"
 MQTT servers that support the MQTT v3\&.1 protocol provide authentication and authorisation by user name and password\&. This is the user name parameter\&. Set data to NULL to remove\&. To change, allocate new storage with ::MQTTAsync_allocate - this will then be free later by the library\&. 
-.SS "int len"
-binary password length 
-.SS "const void* data"
-binary password data 
-.SS "struct  { \&.\&.\&. }  binarypwd"
-The password parameter of the MQTT authentication\&. Set data to NULL to remove\&. To change, allocate new storage with ::MQTTAsync_allocate - this will then be free later by the library\&. 
+.SS "struct \fBMQTTAsync_connectData::[struct]\&.binarypwd\fP binarypwd"
+
 
 .SH "Author"
 .PP 

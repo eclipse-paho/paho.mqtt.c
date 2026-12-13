@@ -1,4 +1,4 @@
-.TH "MQTTAsync_successData5" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTAsync_successData5" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -8,6 +8,13 @@ MQTTAsync_successData5
 .PP
 .PP
 \fR#include <MQTTAsync\&.h>\fP
+.SS "Data Structures"
+
+.in +1c
+.ti -1c
+.RI "union \fB[union]\&.alt\fP"
+.br
+.in -1c
 .SS "Data Fields"
 
 .in +1c
@@ -27,61 +34,7 @@ MQTTAsync_successData5
 .RI "\fBMQTTProperties\fP \fBproperties\fP"
 .br
 .ti -1c
-.RI "union {"
-.br
-.ti -1c
-.RI "   struct {"
-.br
-.ti -1c
-.RI "      int \fBreasonCodeCount\fP"
-.br
-.ti -1c
-.RI "      enum \fBMQTTReasonCodes\fP * \fBreasonCodes\fP"
-.br
-.ti -1c
-.RI "   } \fBsub\fP"
-.br
-.ti -1c
-.RI "   struct {"
-.br
-.ti -1c
-.RI "      \fBMQTTAsync_message\fP \fBmessage\fP"
-.br
-.ti -1c
-.RI "      char * \fBdestinationName\fP"
-.br
-.ti -1c
-.RI "   } \fBpub\fP"
-.br
-.ti -1c
-.RI "   struct {"
-.br
-.ti -1c
-.RI "      char * \fBserverURI\fP"
-.br
-.ti -1c
-.RI "      int \fBMQTTVersion\fP"
-.br
-.ti -1c
-.RI "      int \fBsessionPresent\fP"
-.br
-.ti -1c
-.RI "   } \fBconnect\fP"
-.br
-.ti -1c
-.RI "   struct {"
-.br
-.ti -1c
-.RI "      int \fBreasonCodeCount\fP"
-.br
-.ti -1c
-.RI "      enum \fBMQTTReasonCodes\fP * \fBreasonCodes\fP"
-.br
-.ti -1c
-.RI "   } \fBunsub\fP"
-.br
-.ti -1c
-.RI "} \fBalt\fP"
+.RI "\fBunion \fP \fBalt\fP"
 .br
 .in -1c
 .SH "Detailed Description"
@@ -99,30 +52,8 @@ A token identifying the successful request\&. Can be used to refer to the reques
 MQTT V5 reason code returned 
 .SS "\fBMQTTProperties\fP properties"
 MQTT V5 properties returned, if any 
-.SS "int reasonCodeCount"
-the number of reason codes in the reasonCodes array 
-.SS "enum \fBMQTTReasonCodes\fP* reasonCodes"
-an array of reasonCodes 
-.SS "struct  { \&.\&.\&. }  sub"
-For subscribeMany, the list of reasonCodes returned by the server\&. 
-.SS "\fBMQTTAsync_message\fP message"
-the message being sent to the server 
-.SS "char* destinationName"
-the topic destination for the message 
-.SS "struct  { \&.\&.\&. }  pub"
-For publish, the message being sent to the server\&. 
-.SS "char* serverURI"
-the connection string of the server 
-.SS "int MQTTVersion"
-the version of MQTT being used 
-.SS "int sessionPresent"
-the session present flag returned from the server 
-.SS "struct  { \&.\&.\&. }  connect"
+.SS "union \fBMQTTAsync_successData5::[union]\&.alt\fP alt"
 
-.SS "struct  { \&.\&.\&. }  unsub"
-For unsubscribeMany, the list of reasonCodes returned by the server\&. 
-.SS "union  { \&.\&.\&. }  alt"
-A union of the different values that can be returned for subscribe, unsubscribe and publish\&. 
 
 .SH "Author"
 .PP 

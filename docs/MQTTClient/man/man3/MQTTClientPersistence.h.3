@@ -1,4 +1,4 @@
-.TH "MQTTClientPersistence.h" 3 "Fri Feb 20 2026 15:12:33" "Paho MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTClientPersistence.h" 3 "Sun Dec 13 2026 20:48:46" "Paho MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -35,35 +35,35 @@ MQTTClientPersistence.h \- This structure represents a persistent data store, us
 
 .in +1c
 .ti -1c
-.RI "typedef int(* \fBPersistence_open\fP) (void **handle, const char *clientID, const char *serverURI, void *context)"
+.RI "typedef int(*) \fBPersistence_open\fP(void **handle, const char *clientID, const char *serverURI, void *context)"
 .br
 .RI "Initialize the persistent store\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_close\fP) (void *handle)"
+.RI "typedef int(*) \fBPersistence_close\fP(void *handle)"
 .br
 .RI "Close the persistent store referred to by the handle\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_put\fP) (void *handle, char *key, int bufcount, char *buffers[], int buflens[])"
+.RI "typedef int(*) \fBPersistence_put\fP(void *handle, char *key, int bufcount, char *buffers[], int buflens[])"
 .br
 .RI "Put the specified data into the persistent store\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_get\fP) (void *handle, char *key, char **buffer, int *buflen)"
+.RI "typedef int(*) \fBPersistence_get\fP(void *handle, char *key, char **buffer, int *buflen)"
 .br
 .RI "Retrieve the specified data from the persistent store\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_remove\fP) (void *handle, char *key)"
+.RI "typedef int(*) \fBPersistence_remove\fP(void *handle, char *key)"
 .br
 .RI "Remove the data for the specified key from the store\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_keys\fP) (void *handle, char ***keys, int *nkeys)"
+.RI "typedef int(*) \fBPersistence_keys\fP(void *handle, char ***keys, int *nkeys)"
 .br
 .RI "Returns the keys in this persistent data store\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_clear\fP) (void *handle)"
+.RI "typedef int(*) \fBPersistence_clear\fP(void *handle)"
 .br
 .RI "Clears the persistence store, so that it no longer contains any persisted data\&. "
 .ti -1c
-.RI "typedef int(* \fBPersistence_containskey\fP) (void *handle, char *key)"
+.RI "typedef int(*) \fBPersistence_containskey\fP(void *handle, char *key)"
 .br
 .RI "Returns whether any data has been persisted using the specified key\&. "
 .ti -1c
@@ -102,7 +102,7 @@ This \fIpersistence_type\fP value specifies an application-specific persistence 
 Application-specific persistence functions must return this error code if there is a problem executing the function\&. 
 .SH "Typedef Documentation"
 .PP 
-.SS "typedef int(* Persistence_open) (void **handle, const char *clientID, const char *serverURI, void *context)"
+.SS "typedef int(*) Persistence_open(void **handle, const char *clientID, const char *serverURI, void *context)"
 
 .PP
 Initialize the persistent store\&. Either open the existing persistent store for this client ID or create a new one if one doesn't exist\&. If the persistent store is already open, return without taking any action\&.
@@ -128,7 +128,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_close) (void *handle)"
+.SS "typedef int(*) Persistence_close(void *handle)"
 
 .PP
 Close the persistent store referred to by the handle\&. 
@@ -144,7 +144,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_put) (void *handle, char *key, int bufcount, char *buffers[], int buflens[])"
+.SS "typedef int(*) Persistence_put(void *handle, char *key, int bufcount, char *buffers[], int buflens[])"
 
 .PP
 Put the specified data into the persistent store\&. 
@@ -168,7 +168,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_get) (void *handle, char *key, char **buffer, int *buflen)"
+.SS "typedef int(*) Persistence_get(void *handle, char *key, char **buffer, int *buflen)"
 
 .PP
 Retrieve the specified data from the persistent store\&. 
@@ -190,7 +190,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_remove) (void *handle, char *key)"
+.SS "typedef int(*) Persistence_remove(void *handle, char *key)"
 
 .PP
 Remove the data for the specified key from the store\&. 
@@ -208,7 +208,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_keys) (void *handle, char ***keys, int *nkeys)"
+.SS "typedef int(*) Persistence_keys(void *handle, char ***keys, int *nkeys)"
 
 .PP
 Returns the keys in this persistent data store\&. 
@@ -228,7 +228,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_clear) (void *handle)"
+.SS "typedef int(*) Persistence_clear(void *handle)"
 
 .PP
 Clears the persistence store, so that it no longer contains any persisted data\&. 
@@ -244,7 +244,7 @@ Return 0 if the function completes successfully, otherwise return \fBMQTTCLIENT_
 .RE
 .PP
 
-.SS "typedef int(* Persistence_containskey) (void *handle, char *key)"
+.SS "typedef int(*) Persistence_containskey(void *handle, char *key)"
 
 .PP
 Returns whether any data has been persisted using the specified key\&. 

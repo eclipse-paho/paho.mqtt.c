@@ -1,4 +1,4 @@
-.TH "MQTTAsync_SSLOptions" 3 "Fri Feb 20 2026 15:12:33" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTAsync_SSLOptions" 3 "Sun Dec 13 2026 20:48:47" "Paho Asynchronous MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -45,13 +45,13 @@ MQTTAsync_SSLOptions
 .RI "const char * \fBCApath\fP"
 .br
 .ti -1c
-.RI "int(* \fBssl_error_cb\fP )(const char *str, size_t len, void *u)"
+.RI "int(*) \fBssl_error_cb\fP (const char *str, size_t len, void *u)"
 .br
 .ti -1c
 .RI "void * \fBssl_error_context\fP"
 .br
 .ti -1c
-.RI "unsigned int(* \fBssl_psk_cb\fP )(const char *hint, char *identity, unsigned int max_identity_len, unsigned char *psk, unsigned int max_psk_len, void *u)"
+.RI "unsigned int(*) \fBssl_psk_cb\fP (const char *hint, char *identity, unsigned int max_identity_len, unsigned char *psk, unsigned int max_psk_len, void *u)"
 .br
 .ti -1c
 .RI "void * \fBssl_psk_context\fP"
@@ -101,18 +101,18 @@ The SSL/TLS version to use\&. Specify one of MQTT_SSL_VERSION_DEFAULT (0), MQTT_
 Whether to carry out post-connect checks, including that a certificate matches the given host name\&. Exists only if struct_version >= 2 
 .SS "const char* CApath"
 From the OpenSSL documentation: If CApath is not NULL, it points to a directory containing CA certificates in PEM format\&. Exists only if struct_version >= 2 
-.SS "int(* ssl_error_cb) (const char *str, size_t len, void *u)"
+.SS "int(*) ssl_error_cb(const char *str, size_t len, void *u)"
 Callback function for OpenSSL error handler ERR_print_errors_cb Exists only if struct_version >= 3 
 .SS "void* ssl_error_context"
 Application-specific contex for OpenSSL error handler ERR_print_errors_cb Exists only if struct_version >= 3 
-.SS "unsigned int(* ssl_psk_cb) (const char *hint, char *identity, unsigned int max_identity_len, unsigned char *psk, unsigned int max_psk_len, void *u)"
+.SS "unsigned int(*) ssl_psk_cb(const char *hint, char *identity, unsigned int max_identity_len, unsigned char *psk, unsigned int max_psk_len, void *u)"
 Callback function for setting TLS-PSK options\&. Parameters correspond to that of SSL_CTX_set_psk_client_callback, except for u which is the pointer ssl_psk_context\&. Exists only if struct_version >= 4 
 .SS "void* ssl_psk_context"
 Application-specific contex for ssl_psk_cb Exists only if struct_version >= 4 
 .SS "int disableDefaultTrustStore"
 Don't load default SSL CA\&. Should be used together with PSK to make sure regular servers with certificate in place is not accepted\&. Exists only if struct_version >= 4 
 .SS "const unsigned char* protos"
-The protocol-lists must be in wire-format, which is defined as a vector of non-empty, 8-bit length-prefixed, byte strings\&. The length-prefix byte is not included in the length\&. Each string is limited to 255 bytes\&. A byte-string length of 0 is invalid\&. A truncated byte-string is invalid\&. Check documentation for SSL_CTX_set_alpn_protos Exists only if struct_version >= 5 
+The protocol-lists must be in wire-format, which is defined as a vector of non-empty, 8-bit length-prefixed, byte strings\&. The length-prefix byte is not included in the length\&. Each string is limited to 255 bytes\&. A byte-string length of 0 is invalid\&. A truncated byte-string is invalid\&. The whole vector must not be longer than 65535 bytes (RFC 7301)\&. The vector is copied on connect, which fails with MQTTASYNC_BAD_STRUCTURE if the vector is not valid\&. Check documentation for SSL_CTX_set_alpn_protos Exists only if struct_version >= 5 
 .SS "unsigned int protos_len"
 The length of the vector protos vector Exists only if struct_version >= 5 
 

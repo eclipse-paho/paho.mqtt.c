@@ -1,4 +1,4 @@
-.TH "MQTTClient_connectOptions" 3 "Fri Feb 20 2026 15:12:33" "Paho MQTT C Client Library" \" -*- nroff -*-
+.TH "MQTTClient_connectOptions" 3 "Sun Dec 13 2026 20:48:46" "Paho MQTT C Client Library" \" -*- nroff -*-
 .ad l
 .nh
 .SH NAME
@@ -8,6 +8,16 @@ MQTTClient_connectOptions
 .PP
 .PP
 \fR#include <MQTTClient\&.h>\fP
+.SS "Data Structures"
+
+.in +1c
+.ti -1c
+.RI "struct \fB[struct]\&.returned\fP"
+.br
+.ti -1c
+.RI "struct \fB[struct]\&.binarypwd\fP"
+.br
+.in -1c
 .SS "Data Fields"
 
 .in +1c
@@ -54,31 +64,10 @@ MQTTClient_connectOptions
 .RI "int \fBMQTTVersion\fP"
 .br
 .ti -1c
-.RI "struct {"
+.RI "\fBstruct \fP \fBreturned\fP"
 .br
 .ti -1c
-.RI "   const char * \fBserverURI\fP"
-.br
-.ti -1c
-.RI "   int \fBMQTTVersion\fP"
-.br
-.ti -1c
-.RI "   int \fBsessionPresent\fP"
-.br
-.ti -1c
-.RI "} \fBreturned\fP"
-.br
-.ti -1c
-.RI "struct {"
-.br
-.ti -1c
-.RI "   int \fBlen\fP"
-.br
-.ti -1c
-.RI "   const void * \fBdata\fP"
-.br
-.ti -1c
-.RI "} \fBbinarypwd\fP"
+.RI "\fBstruct \fP \fBbinarypwd\fP"
 .br
 .ti -1c
 .RI "int \fBmaxInflightMessages\fP"
@@ -145,24 +134,13 @@ This is a pointer to an \fBMQTTClient_SSLOptions\fP structure\&. If your applica
 .SS "int serverURIcount"
 The number of entries in the optional serverURIs array\&. Defaults to 0\&. 
 .SS "char* const* serverURIs"
-An optional array of null-terminated strings specifying the servers to which the client will connect\&. Each string takes the form \fIprotocol://host:port\fP\&. \fIprotocol\fP must be \fItcp\fP, \fIssl\fP, \fIws\fP or \fIwss\fP\&. The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library is linked with\&. For \fIhost\fP, you can specify either an IP address or a host name\&. For instance, to connect to a server running on the local machines with the default MQTT port, specify \fItcp://localhost:1883\fP\&. If this list is empty (the default), the server URI specified on \fBMQTTClient_create()\fP is used\&. 
+An optional array of null-terminated strings specifying the servers to which the client will connect\&. Each string takes the form \fIprotocol://host:port\fP\&. \fIprotocol\fP must be \fItcp\fP, \fIssl\fP, \fIws\fP or \fIwss\fP\&. The TLS enabled prefixes (ssl, tls, wss) are only valid if a TLS version of the library is linked with\&. \fBMQTTClient_connect()\fP returns \fBMQTTCLIENT_BAD_PROTOCOL\fP if a protocol isn't supported, and \fBMQTTCLIENT_NULL_PARAMETER\fP if a TLS URI is given without \fBssl\fP\&. Each server is connected to with the transport of its own protocol\&. For \fIhost\fP, you can specify either an IP address or a host name\&. For instance, to connect to a server running on the local machines with the default MQTT port, specify \fItcp://localhost:1883\fP\&. If this list is empty (the default), the server URI specified on \fBMQTTClient_create()\fP is used\&. 
 .SS "int MQTTVersion"
-Sets the version of MQTT to be used on the connect\&. MQTTVERSION_DEFAULT (0) = default: start with 3\&.1\&.1, and if that fails, fall back to 3\&.1 MQTTVERSION_3_1 (3) = only try version 3\&.1 MQTTVERSION_3_1_1 (4) = only try version 3\&.1\&.1 MQTTVERSION_5 (5) = only try version 5\&.0
+Sets the version of MQTT to be used on the connect\&. MQTTVERSION_DEFAULT (0) = default: start with 3\&.1\&.1, and if that fails, fall back to 3\&.1 MQTTVERSION_3_1 (3) = only try version 3\&.1 MQTTVERSION_3_1_1 (4) = only try version 3\&.1\&.1 MQTTVERSION_5 (5) = only try version 5\&.0, with \fBMQTTClient_connect5()\fP and a client created for MQTT 5\&.0 
+.SS "struct \fBMQTTClient_connectOptions::[struct]\&.returned\fP returned"
 
-.PP
-the MQTT version used to connect with 
-.SS "const char* serverURI"
-the serverURI connected to 
-.SS "int sessionPresent"
-if the MQTT version is 3\&.1\&.1, the value of sessionPresent returned in the connack 
-.SS "struct  { \&.\&.\&. }  returned"
-Returned from the connect when the MQTT version used to connect is 3\&.1\&.1 
-.SS "int len"
-binary password length 
-.SS "const void* data"
-binary password data 
-.SS "struct  { \&.\&.\&. }  binarypwd"
-Optional binary password\&. Only checked and used if the password option is NULL 
+.SS "struct \fBMQTTClient_connectOptions::[struct]\&.binarypwd\fP binarypwd"
+
 .SS "int maxInflightMessages"
 The maximum number of messages in flight 
 .SS "int cleanstart"

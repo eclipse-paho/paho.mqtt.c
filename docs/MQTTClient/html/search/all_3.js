@@ -1,7 +1,13 @@
 var searchData=
 [
-  ['data_0',['data',['../struct_m_q_t_t_client__will_options.html#a0d49d74db4c035719c3867723cf7e779',1,'MQTTClient_willOptions::data'],['../struct_m_q_t_t_client__connect_options.html#a0d49d74db4c035719c3867723cf7e779',1,'MQTTClient_connectOptions::data'],['../struct_m_q_t_t_len_string.html#a91a70b77df95bd8b0830b49a094c2acb',1,'MQTTLenString::data'],['../struct_m_q_t_t_property.html#aa43ebcb9f97210421431a671384ef159',1,'MQTTProperty::data']]],
-  ['disabledefaulttruststore_1',['disableDefaultTrustStore',['../struct_m_q_t_t_client___s_s_l_options.html#a0826fcae7c2816e04772c61542c6846b',1,'MQTTClient_SSLOptions']]],
-  ['do_5fopenssl_5finit_2',['do_openssl_init',['../struct_m_q_t_t_client__init__options.html#a5929146596391e2838ef95feb89776da',1,'MQTTClient_init_options']]],
-  ['dup_3',['dup',['../struct_m_q_t_t_client__message.html#adc4cf3f551bb367858644559d69cfdf5',1,'MQTTClient_message']]]
+  ['c_20mqttclient_0',['MQTT Client library for C (MQTTClient)',['../index.html',1,'']]],
+  ['callbacks_1',['Callbacks',['../callbacks.html',1,'']]],
+  ['capath_2',['CApath',['../struct_m_q_t_t_client___s_s_l_options.html#a3078b3c824cc9753a57898072445c34d',1,'MQTTClient_SSLOptions']]],
+  ['cleansession_3',['cleansession',['../struct_m_q_t_t_client__connect_options.html#a036c36a2a4d3a3ffae9ab4dd8b3e7f7b',1,'MQTTClient_connectOptions']]],
+  ['cleanstart_4',['cleanstart',['../struct_m_q_t_t_client__connect_options.html#acdcb75a5d5981da027bce83849140f7b',1,'MQTTClient_connectOptions']]],
+  ['client_20applications_5',['Asynchronous vs synchronous client applications',['../async.html',1,'']]],
+  ['client_20library_20for_20c_20mqttclient_6',['MQTT Client library for C (MQTTClient)',['../index.html',1,'']]],
+  ['connecttimeout_7',['connectTimeout',['../struct_m_q_t_t_client__connect_options.html#a38c6aa24b36d981c49405db425c24db0',1,'MQTTClient_connectOptions']]],
+  ['context_8',['context',['../struct_m_q_t_t_client__persistence.html#ae376f130b17d169ee51be68077a89ed0',1,'MQTTClient_persistence']]],
+  ['count_9',['count',['../struct_m_q_t_t_properties.html#ad43c3812e6d13e0518d9f8b8f463ffcf',1,'MQTTProperties']]]
 ];
