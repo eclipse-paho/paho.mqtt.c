@@ -26,8 +26,8 @@
  * A user persistence for tests, which keeps the data in memory. See mem_persistence.h.
  */
 
-#include "mem_persistence.h"
 #include "Thread.h"
+#include "mem_persistence.h"
 #include <stdlib.h>
 #include <string.h>
 
