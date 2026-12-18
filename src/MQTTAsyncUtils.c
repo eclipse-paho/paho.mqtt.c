@@ -1805,7 +1805,13 @@ exit:
 }
 
 
-static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect)
+/**
+ * Close the connection, then connect to the next server URI or start retrying to connect.
+ * @param callConnectionLost whether to call connectionLost if the client was connected. It isn't
+ * called when the server sends DISCONNECT and a disconnected callback is set, which reports the
+ * closed connection instead (#1781).
+ */
+static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect, int callConnectionLost)
 {
 	int was_connected = m->c->connected;
 	int disconnecting = (m->c->connect_state == DISCONNECTING);
@@ -1825,7 +1831,7 @@ static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect
 		MQTTAsync_queuedCommand* conn;
 
 		MQTTAsync_closeOnly(m->c, reasonCode, NULL, sendDisconnect);
-		if (m->cl && was_connected)
+		if (callConnectionLost && m->cl && was_connected)
 		{
 			Log(TRACE_MIN, -1, "Calling connectionLost for client %s", m->c->clientID);
 				(*(m->cl))(m->clContext, NULL);
@@ -1894,7 +1900,7 @@ static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect
 		}
 		if (disconnecting) /* the application's disconnect can't complete now */
 			MQTTAsync_failDisconnect(m, &m->disconnect, message);
-		if (connectionLost_called == 0 && m->cl && was_connected)
+		if (callConnectionLost && connectionLost_called == 0 && m->cl && was_connected)
 		{
 			Log(TRACE_MIN, -1, "Calling connectionLost for client %s", m->c->clientID);
 				(*(m->cl))(m->clContext, NULL);
@@ -1930,7 +1936,7 @@ static void MQTTAsync_checkTimeouts(void)
 		if (m->c->connect_state != NOT_IN_PROGRESS && m->c->connect_state != DISCONNECTING &&
 				MQTTTime_elapsed(m->connect.start_time) > (ELAPSED_TIME_TYPE)(m->connectTimeout * 1000))
 		{
-			nextOrClose(m, MQTTASYNC_FAILURE, "TCP connect timeout", 0);
+			nextOrClose(m, MQTTASYNC_FAILURE, "TCP connect timeout", 0, 1);
 			continue;
 		}
 
@@ -2381,7 +2387,7 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 		if (rc == SOCKET_ERROR)
 		{
 			Log(TRACE_MINIMUM, -1, "Error from MQTTAsync_cycle() - removing socket %d", sock);
-			nextOrClose(m, rc, "socket error", 0);
+			nextOrClose(m, rc, "socket error", 0, 1);
 		}
 		else
 		{
@@ -2472,7 +2478,7 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 					}
 					else
 					{
-					    nextOrClose(m, rc, "CONNACK return code", 0);
+					    nextOrClose(m, rc, "CONNACK return code", 0, 1);
 					}
 					MQTTPacket_freeConnack(connack);
 				}
@@ -2663,18 +2669,27 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 				else if (pack->header.bits.type == DISCONNECT)
 				{
 					Ack* disc = (Ack*)pack;
-					int discrc = 0;
+					int discrc = disc->rc;
+					MQTTProperties props = disc->properties;
+					MQTTProperties no_props = MQTTProperties_initializer;
+					MQTTAsync_disconnected* disconnected = m->disconnected;
+					void* disconnected_context = m->disconnected_context;
 
-					discrc = disc->rc;
-					if (m->disconnected)
+					disc->properties = no_props; /* kept for the disconnected callback */
+					rc = MQTTProtocol_handleDisconnects(pack, m->c->net.socket);
+					/* Close the connection before calling disconnected, so that the client isn't
+					 * connected in the callback, and can be connected again from it. The application
+					 * is told about the closed connection once: by disconnected if it is set,
+					 * otherwise by connectionLost - issues #1619, #1781.
+					 * sendDisconnect = 0: don't send disconnect packet back. connected is left
+					 * set so that nextOrClose can call connectionLost. */
+					nextOrClose(m, discrc, "Received disconnect", 0, disconnected == NULL);
+					if (disconnected)
 					{
 						Log(TRACE_MIN, -1, "Calling disconnected for client %s", m->c->clientID);
-						(*(m->disconnected))(m->disconnected_context, &disc->properties, disc->rc);
+						(*disconnected)(disconnected_context, &props, discrc);
 					}
-					rc = MQTTProtocol_handleDisconnects(pack, m->c->net.socket);
-					/* sendDisconnect = 0: don't send disconnect packet back. connected is left
-					 * set so that nextOrClose calls connectionLost - issue #1619 */
-					nextOrClose(m, discrc, "Received disconnect", 0);
+					MQTTProperties_free(&props);
 				}
 				else
 				{
@@ -3073,7 +3088,7 @@ static int MQTTAsync_disconnect_internal(MQTTAsync handle, int timeout)
 
 void MQTTProtocol_closeSession(Clients* c, int rc, int sendDisconnect)
 {
-	nextOrClose((MQTTAsync)c->context, rc, "MQTTProtocol_closeSession", sendDisconnect);
+	nextOrClose((MQTTAsync)c->context, rc, "MQTTProtocol_closeSession", sendDisconnect, 1);
 }
 
 
@@ -3332,7 +3347,7 @@ exit:
 	 * so fail the connect now instead of waiting for the connect timeout. */
 	if ((rc != 0 && rc != TCPSOCKET_INTERRUPTED && (m->c->connect_state != SSL_IN_PROGRESS && m->c->connect_state != WEBSOCKET_IN_PROGRESS)) || (rc == SSL_FATAL) ||
 		(rc == SOCKET_ERROR && m->c->connect_state == WEBSOCKET_IN_PROGRESS))
-		nextOrClose(m, MQTTASYNC_FAILURE, "TCP/TLS connect failure", 0);
+		nextOrClose(m, MQTTASYNC_FAILURE, "TCP/TLS connect failure", 0, 1);
 
 	FUNC_EXIT_RC(rc);
 	return rc;
@@ -3383,7 +3398,7 @@ static MQTTPacket* MQTTAsync_cycle(SOCKET* sock, unsigned long timeout, int* rc)
 			if (m->c->connect_state == WAIT_FOR_CONNACK && *rc == SOCKET_ERROR)
 			{
 				Log(TRACE_MINIMUM, -1, "CONNECT sent but MQTTPacket_Factory has returned SOCKET_ERROR");
-				nextOrClose(m, MQTTASYNC_FAILURE, "TCP connect completion failure", 0);
+				nextOrClose(m, MQTTASYNC_FAILURE, "TCP connect completion failure", 0, 1);
 			}
 		}
 		if (pack)

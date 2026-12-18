@@ -28,10 +28,11 @@
  * disconnected callback, the DISCONNECT packet was never freed.
  * Client c connects, then client d connects with the same client id, so the server
  * sends DISCONNECT with reason code 0x8E (session taken over) to client c.
- * Test 1: with a disconnected callback, which should be called before connectionLost
- * Test 2: without a disconnected callback
- * Both tests check that connectionLost is called, that client c isn't connected
- * afterwards, and that no memory is left unfreed when the library terminates.
+ * Test 1: with a disconnected callback, which should be called instead of connectionLost
+ *         (issue 1781), when client c is no longer connected
+ * Test 2: without a disconnected callback, connectionLost should be called
+ * Both tests check that client c isn't connected afterwards, and that no memory is
+ * left unfreed when the library terminates.
  */
 
 #include "MQTTClient.h"
@@ -178,6 +179,7 @@ void myassert(char* filename, int lineno, char* description, int value,
 volatile int callback_count = 0;
 volatile int connection_lost = 0;
 volatile int disconnected = 0;
+volatile int connected_in_disconnected = -1;
 volatile enum MQTTReasonCodes disconnect_reason = MQTTREASONCODE_SUCCESS;
 int heap_errors = 0;
 
@@ -191,6 +193,7 @@ void disconnectedCallback(void* context, MQTTProperties* props, enum MQTTReasonC
 {
 	MyLog(LOGA_DEBUG, "Callback: disconnected, reason code \"%s\"", MQTTReasonCode_toString(rc));
 	disconnect_reason = rc;
+	connected_in_disconnected = MQTTClient_isConnected((MQTTClient)context);
 	disconnected = ++callback_count;
 }
 
@@ -225,6 +228,7 @@ int run_test(char* testname, int set_disconnected)
 	MyLog(LOGA_INFO, "Starting %s", testname);
 	tests = failures = heap_errors = 0;
 	callback_count = connection_lost = disconnected = 0;
+	connected_in_disconnected = -1;
 	disconnect_reason = MQTTREASONCODE_SUCCESS;
 	MQTTClient_setTraceCallback(traceCallback);
 	MQTTClient_setTraceLevel(MQTTCLIENT_TRACE_ERROR);
@@ -241,7 +245,7 @@ int run_test(char* testname, int set_disconnected)
 	assert("good rc from setCallbacks", rc == MQTTCLIENT_SUCCESS, "rc was %d\n", rc);
 	if (set_disconnected)
 	{
-		rc = MQTTClient_setDisconnected(c, NULL, disconnectedCallback);
+		rc = MQTTClient_setDisconnected(c, c, disconnectedCallback);
 		assert("good rc from setDisconnected", rc == MQTTCLIENT_SUCCESS, "rc was %d\n", rc);
 	}
 
@@ -257,22 +261,26 @@ int run_test(char* testname, int set_disconnected)
 	assert("client d connected", response.reasonCode == MQTTREASONCODE_SUCCESS, "reason code was %d\n", response.reasonCode);
 	MQTTResponse_free(response);
 
-	for (i = 0; i < 500 && (connection_lost == 0 || (set_disconnected && disconnected == 0)); ++i)
+	for (i = 0; i < 500 && connection_lost == 0 && disconnected == 0; ++i)
 		MySleep(10);
+	MySleep(200); /* give connectionLost time to be called, if it wrongly is (#1781) */
 	MyLog(LOGA_INFO, "connectionLost %d, disconnected %d, reason code 0x%x", connection_lost, disconnected, disconnect_reason);
 
-	assert("connectionLost called", connection_lost > 0, "connection_lost was %d\n", connection_lost);
 	assert("client c not connected", MQTTClient_isConnected(c) == 0, "isConnected was %d\n", MQTTClient_isConnected(c));
 	if (set_disconnected)
 	{
-		assert("disconnected called", disconnected > 0, "disconnected was %d\n", disconnected);
+		assert("disconnected called", disconnected == 1, "disconnected was %d\n", disconnected);
 		assert("reason code is session taken over", disconnect_reason == MQTTREASONCODE_SESSION_TAKEN_OVER,
 			"reason code was 0x%x\n", disconnect_reason);
-		assert("disconnected called before connectionLost", disconnected == 1 && connection_lost == 2,
-			"disconnected was %d, connectionLost %d\n", disconnected, connection_lost);
+		assert("connectionLost not called", connection_lost == 0, "connection_lost was %d\n", connection_lost);
+		assert("client c not connected in disconnected", connected_in_disconnected == 0,
+			"isConnected was %d\n", connected_in_disconnected);
 	}
 	else
+	{
+		assert("connectionLost called", connection_lost == 1, "connection_lost was %d\n", connection_lost);
 		assert("disconnected not called", disconnected == 0, "disconnected was %d\n", disconnected);
+	}
 
 	MQTTClient_disconnect5(d, 0, MQTTREASONCODE_SUCCESS, NULL);
 

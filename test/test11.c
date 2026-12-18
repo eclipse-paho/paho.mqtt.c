@@ -2097,9 +2097,10 @@ struct
 	int connection_lost;
 	int disconnected;
 	enum MQTTReasonCodes disconnect_reason;
+	int connected_in_disconnected;
 } test_server_disconnect_globals =
 {
-	0, 0, 0, 0, MQTTREASONCODE_SUCCESS
+	0, 0, 0, 0, MQTTREASONCODE_SUCCESS, -1
 };
 
 
@@ -2114,6 +2115,7 @@ void test_server_disconnect_disconnected(void* context, MQTTProperties* props, e
 {
 	MyLog(LOGA_DEBUG, "Callback: disconnected, reason code \"%s\"", MQTTReasonCode_toString(rc));
 	test_server_disconnect_globals.disconnect_reason = rc;
+	test_server_disconnect_globals.connected_in_disconnected = MQTTAsync_isConnected((MQTTAsync)context);
 	test_server_disconnect_globals.disconnected = 1;
 }
 
@@ -2162,14 +2164,18 @@ static void test_server_disconnect_wait(volatile int* flag)
 
 /*********************************************************************
 
-Test10: connectionLost is called when the server sends DISCONNECT (#1619)
+Test10: the disconnected callback, and not connectionLost, is called
+when the server sends DISCONNECT and disconnected is set (#1781). The
+client is no longer connected when disconnected is called.
+Test11: connectionLost is called when the server sends DISCONNECT and
+disconnected isn't set (#1619)
 
 Client c is connected, then client d connects with the same client id.
 The server must then send DISCONNECT with reason code 0x8E (session
 taken over) to client c.
 
 *********************************************************************/
-int test_server_disconnect(struct Options options)
+static int test_server_disconnect1(struct Options options, int set_disconnected)
 {
 	MQTTAsync c, d;
 	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer5;
@@ -2177,9 +2183,13 @@ int test_server_disconnect(struct Options options)
 	char* clientid = "server disconnect connection lost";
 	int rc = 0;
 
-	MyLog(LOGA_INFO, "Starting V5 test - connectionLost on server disconnect");
-	fprintf(xml, "<testcase classname=\"test11\" name=\"server disconnect\"");
+	MyLog(LOGA_INFO, "Starting V5 test - server disconnect, %s disconnected callback",
+			set_disconnected ? "with" : "without");
+	fprintf(xml, "<testcase classname=\"test11\" name=\"server disconnect %s disconnected\"",
+			set_disconnected ? "with" : "without");
 	global_start_time = start_clock();
+	memset(&test_server_disconnect_globals, 0, sizeof(test_server_disconnect_globals));
+	test_server_disconnect_globals.connected_in_disconnected = -1;
 
 	createOpts.MQTTVersion = MQTTVERSION_5;
 	rc = MQTTAsync_createWithOptions(&c, options.connection, clientid,
@@ -2201,8 +2211,11 @@ int test_server_disconnect(struct Options options)
 			test_server_disconnect_messageArrived, NULL);
 	assert("Good rc from setCallbacks", rc == MQTTASYNC_SUCCESS, "rc was %d", rc);
 
-	rc = MQTTAsync_setDisconnected(c, c, test_server_disconnect_disconnected);
-	assert("Good rc from setDisconnected", rc == MQTTASYNC_SUCCESS, "rc was %d", rc);
+	if (set_disconnected)
+	{
+		rc = MQTTAsync_setDisconnected(c, c, test_server_disconnect_disconnected);
+		assert("Good rc from setDisconnected", rc == MQTTASYNC_SUCCESS, "rc was %d", rc);
+	}
 
 	rc = MQTTAsync_setCallbacks(d, d, NULL, test_server_disconnect_messageArrived, NULL);
 	assert("Good rc from setCallbacks", rc == MQTTASYNC_SUCCESS, "rc was %d", rc);
@@ -2235,17 +2248,33 @@ int test_server_disconnect(struct Options options)
 		goto destroy;
 
 	test_server_disconnect_wait(&test_server_disconnect_globals.d_connected);
-	test_server_disconnect_wait(&test_server_disconnect_globals.connection_lost);
+	test_server_disconnect_wait(set_disconnected ? &test_server_disconnect_globals.disconnected :
+			&test_server_disconnect_globals.connection_lost);
+	/* give connectionLost time to be called, if it wrongly is (#1781) */
+	#if defined(_WIN32)
+		Sleep(200);
+	#else
+		usleep(200000L);
+	#endif
 
 	assert("Client d should be connected", test_server_disconnect_globals.d_connected == 1,
 			"d_connected was %d\n", test_server_disconnect_globals.d_connected);
-	assert("disconnected callback should be called", test_server_disconnect_globals.disconnected == 1,
-			"disconnected was %d\n", test_server_disconnect_globals.disconnected);
-	assert("Disconnect reason code should be session taken over",
-			test_server_disconnect_globals.disconnect_reason == MQTTREASONCODE_SESSION_TAKEN_OVER,
-			"reason code was %d\n", test_server_disconnect_globals.disconnect_reason);
-	assert("connectionLost callback should be called", test_server_disconnect_globals.connection_lost == 1,
-			"connection_lost was %d\n", test_server_disconnect_globals.connection_lost);
+	if (set_disconnected)
+	{
+		assert("disconnected callback should be called", test_server_disconnect_globals.disconnected == 1,
+				"disconnected was %d\n", test_server_disconnect_globals.disconnected);
+		assert("Disconnect reason code should be session taken over",
+				test_server_disconnect_globals.disconnect_reason == MQTTREASONCODE_SESSION_TAKEN_OVER,
+				"reason code was %d\n", test_server_disconnect_globals.disconnect_reason);
+		assert("Client c should not be connected in the disconnected callback",
+				test_server_disconnect_globals.connected_in_disconnected == 0,
+				"isConnected was %d\n", test_server_disconnect_globals.connected_in_disconnected);
+		assert("connectionLost callback should not be called", test_server_disconnect_globals.connection_lost == 0,
+				"connection_lost was %d\n", test_server_disconnect_globals.connection_lost);
+	}
+	else
+		assert("connectionLost callback should be called", test_server_disconnect_globals.connection_lost == 1,
+				"connection_lost was %d\n", test_server_disconnect_globals.connection_lost);
 	assert("Client c should not be connected", MQTTAsync_isConnected(c) == 0,
 			"isConnected was %d\n", MQTTAsync_isConnected(c));
 
@@ -2256,10 +2285,22 @@ destroy:
 	MQTTAsync_destroy(&d);
 
 exit:
-	MyLog(LOGA_INFO, "TEST10: test %s. %d tests run, %d failures.",
+	MyLog(LOGA_INFO, "TEST%d: test %s. %d tests run, %d failures.", set_disconnected ? 10 : 11,
 			(failures == 0) ? "passed" : "failed", tests, failures);
 	write_test_result();
 	return failures;
+}
+
+
+int test_server_disconnect(struct Options options)
+{
+	return test_server_disconnect1(options, 1);
+}
+
+
+int test_server_disconnect_no_disconnected(struct Options options)
+{
+	return test_server_disconnect1(options, 0);
 }
 
 
@@ -2282,7 +2323,8 @@ int main(int argc, char** argv)
 		test_request_response,
 		test_subscribeOptions,
 		test_shared_subscriptions,
-		test_server_disconnect
+		test_server_disconnect,
+		test_server_disconnect_no_disconnected
  	}; /* indexed starting from 1 */
 	MQTTAsync_nameValue* info;
 	int i;
