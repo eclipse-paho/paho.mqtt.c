@@ -418,6 +418,8 @@ typedef void MQTTAsync_deliveryComplete(void* context, MQTTAsync_token token);
  * MQTTAsync_setCallbacks(). It is called by the client library if the client
  * loses its connection to the server. The client application must take
  * appropriate action, such as trying to reconnect or reporting the problem.
+ * When an MQTT V5 server closes the connection by sending a disconnect packet,
+ * this function is called only if no MQTTAsync_disconnected() callback is set.
  * This function is executed on a separate thread to the one on which the
  * client application is running.
  *
@@ -451,6 +453,9 @@ typedef void MQTTAsync_connected(void* context, char* cause);
 /**
  * This is a callback function, which will be called when the client
  * library receives a disconnect packet from the server. This applies to MQTT V5 and above only.
+ * It is called after the client library has closed the connection, so the client
+ * is no longer connected and can be connected again from this callback.
+ * When it is set, MQTTAsync_connectionLost() is not called for this disconnection.
  *
  * <b>Note:</b> Neither MQTTAsync_create() nor MQTTAsync_destroy() should be
  * called within this callback.
