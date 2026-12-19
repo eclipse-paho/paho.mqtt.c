@@ -2046,6 +2046,11 @@ if(PAHO_BUILD_STATIC)
 		COMMAND "test11-static" "--test_no" "11" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
 	)
 	
+	add_test(
+		NAME test11-12-server_disconnect_auto_reconnect-static
+		COMMAND "test11-static" "--test_no" "12" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
 	set_tests_properties(
 		test11-1-client_topic_aliases-static
 		test11-2-server_topic_aliases-static
@@ -2058,6 +2063,7 @@ if(PAHO_BUILD_STATIC)
 		test11-9-shared_subscriptions-static
 		test11-10-server_disconnect-static
 		test11-11-server_disconnect_no_disconnected-static
+		test11-12-server_disconnect_auto_reconnect-static
 		PROPERTIES TIMEOUT 540
 	)
 endif()
@@ -2121,6 +2127,11 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test11" "--test_no" "11" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
 	)
 	
+	add_test(
+		NAME test11-12-server_disconnect_auto_reconnect
+		COMMAND "test11" "--test_no" "12" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
 	set_tests_properties(
 		test11-1-client_topic_aliases
 		test11-2-server_topic_aliases
@@ -2133,6 +2144,7 @@ if(PAHO_BUILD_SHARED)
 		test11-9-shared_subscriptions
 		test11-10-server_disconnect
 		test11-11-server_disconnect_no_disconnected
+		test11-12-server_disconnect_auto_reconnect
 		PROPERTIES TIMEOUT 540
 	)
 endif()

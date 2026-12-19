@@ -454,7 +454,9 @@ typedef void MQTTAsync_connected(void* context, char* cause);
  * This is a callback function, which will be called when the client
  * library receives a disconnect packet from the server. This applies to MQTT V5 and above only.
  * It is called after the client library has closed the connection, so the client
- * is no longer connected and can be connected again from this callback.
+ * is no longer connected. Unless the client library is already reconnecting (automatic
+ * reconnect, or more server URIs to try), MQTTAsync_connect() can be called from this
+ * callback. Calling MQTTAsync_disconnect() from it stops automatic reconnect.
  * When it is set, MQTTAsync_connectionLost() is not called for this disconnection.
  *
  * <b>Note:</b> Neither MQTTAsync_create() nor MQTTAsync_destroy() should be

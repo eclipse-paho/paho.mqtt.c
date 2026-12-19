@@ -3036,7 +3036,13 @@ int MQTTAsync_disconnect1(MQTTAsync handle, const MQTTAsync_disconnectOptions* o
 		goto exit;
 	}
 	if (!internal)
+	{
+		/* the application wants to stay disconnected, so stop any automatic reconnect: one is
+		 * already scheduled when disconnect is called from disconnected or connectionLost */
 		m->shouldBeConnected = 0;
+		m->retrying = 0;
+		m->reconnectNow = 0;
+	}
 	if (m->c->connected == 0)
 	{
 		rc = MQTTASYNC_DISCONNECTED;

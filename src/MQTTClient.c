@@ -341,6 +341,8 @@ struct props_rc_parms
 	MQTTClients* m;
 	MQTTProperties* properties;
 	enum MQTTReasonCodes reasonCode;
+	MQTTClient_disconnected* disconnected; /* the callback and its context, read with mqttclient_mutex */
+	void* disconnected_context;
 };
 
 static void MQTTClient_terminate(void);
@@ -801,7 +803,7 @@ static thread_return_type WINAPI call_disconnected(void* context)
 {
 	struct props_rc_parms* pr = (struct props_rc_parms*)context;
 
-	(*(pr->m->disconnected))(pr->m->disconnected_context, pr->properties, pr->reasonCode);
+	(*(pr->disconnected))(pr->disconnected_context, pr->properties, pr->reasonCode);
 	MQTTProperties_free(pr->properties);
 	free(pr->properties);
 	free(pr);
@@ -1014,6 +1016,8 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 						{
 							dp->m = m;
 							dp->reasonCode = disc->rc;
+							dp->disconnected = m->disconnected;
+							dp->disconnected_context = m->disconnected_context;
 							if ((dp->properties = malloc(sizeof(MQTTProperties))) != NULL)
 								*(dp->properties) = disc->properties;
 							else
@@ -1024,7 +1028,8 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 						}
 						if (dp == NULL)
 							MQTTProperties_free(&disc->properties);
-						/* with a disconnected callback, connectionLost isn't called */
+						/* with a disconnected callback, connectionLost isn't called, unless there
+						 * is no memory to call disconnected */
 						MQTTClient_disconnect1(m, 10, dp == NULL, 1, MQTTREASONCODE_SUCCESS, NULL, 0);
 						if (dp)
 						{
