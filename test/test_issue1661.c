@@ -36,6 +36,9 @@
  * Each one counts the CONNECT packets it receives, and either accepts them or refuses them
  * with the CONNACK return code "server unavailable", as the test sets. The test can also
  * close a server's current connection, to make the client lose it.
+ *
+ * Test 9 checks that the automatic reconnect interval still doubles when each connect fails
+ * at once, because the host name doesn't resolve (#1781).
  */
 
 #include <string.h>
@@ -624,6 +627,93 @@ exit:
 }
 
 
+/* the times, in milliseconds, of the automatic reconnect attempts, from the library's trace */
+#define MAX_ATTEMPTS 10
+struct
+{
+	volatile int count;
+	long times[MAX_ATTEMPTS];
+} attempts;
+
+static long now_ms(void)
+{
+#if defined(_WIN32)
+	return (long)GetTickCount();
+#else
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long)(ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
+#endif
+}
+
+void backoffTrace(enum MQTTASYNC_TRACE_LEVELS level, char* message)
+{
+	if (strstr(message, "Automatically attempting to reconnect") && attempts.count < MAX_ATTEMPTS)
+	{
+		attempts.times[attempts.count] = now_ms();
+		attempts.count++;
+	}
+}
+
+/*
+ * Connect, with automatic reconnect, to a host name that never resolves, so that each connect
+ * fails at once. The retry interval must double after each failure: from 2 seconds, the gaps
+ * between the attempts are at least about 3.3, then 6.6 seconds, as the jitter takes up to a
+ * sixth off. Reconnects are checked only every 3 seconds, so without the doubling the gaps
+ * stay at about 3 seconds.
+ */
+static int reconnect_backoff(char* testname)
+{
+	MQTTAsync c = NULL;
+	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer;
+	/* the .invalid domain never resolves (RFC 6761); the final dot stops a DNS search domain being added */
+	char* uri = "tcp://nosuchhost.invalid.:1883";
+	int rc, i;
+
+	MyLog(LOGA_INFO, "Starting %s", testname);
+	failures = 0;
+	memset(&results, '\0', sizeof(results));
+	memset(&attempts, '\0', sizeof(attempts));
+
+	rc = MQTTAsync_create(&c, uri, "issue1661 backoff", MQTTCLIENT_PERSISTENCE_NONE, NULL);
+	assert("client created", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+	if (rc != MQTTASYNC_SUCCESS)
+		goto exit;
+
+	MQTTAsync_setTraceCallback(backoffTrace);
+	MQTTAsync_setTraceLevel(MQTTASYNC_TRACE_MINIMUM);
+
+	opts.cleansession = 1;
+	opts.automaticReconnect = 1;
+	opts.minRetryInterval = 2;
+	opts.maxRetryInterval = 64;
+	opts.onFailure = onConnectFailure;
+	rc = MQTTAsync_connect(c, &opts);
+	assert("connect accepted", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+	if (rc != MQTTASYNC_SUCCESS)
+		goto destroy;
+
+	wait_for(&attempts.count, 3, 40000L);
+	assert("three reconnect attempts", attempts.count >= 3, "there were %d\n", attempts.count);
+	for (i = 1; i < attempts.count; ++i)
+		MyLog(LOGA_INFO, "Gap before reconnect attempt %d: %ld ms", i + 1, attempts.times[i] - attempts.times[i - 1]);
+	if (attempts.count >= 3)
+		assert("the reconnect interval doubles", attempts.times[2] - attempts.times[1] >= 5000L,
+				"the gap before the third attempt was %ld ms\n", attempts.times[2] - attempts.times[1]);
+
+	MQTTAsync_disconnect(c, NULL);
+
+destroy:
+	MQTTAsync_setTraceCallback(NULL);
+	MQTTAsync_setTraceLevel(MQTTASYNC_TRACE_ERROR);
+	MQTTAsync_destroy(&c);
+exit:
+	MyLog(LOGA_INFO, "%s: test %s. %d failures.", (failures == 0) ? "passed" : "failed", testname, failures);
+	return failures;
+}
+
+
 int run_test(int test_no)
 {
 	switch (test_no)
@@ -652,6 +742,8 @@ int run_test(int test_no)
 	case 8:
 		return reconnect_after_failed_connect("test1661-8 - automatic reconnect after a failed connect, last host name unresolvable",
 				AUTOMATIC_RECONNECT, 1);
+	case 9:
+		return reconnect_backoff("test1661-9 - automatic reconnect interval doubles when each connect fails at once");
 	}
 	return 0;
 }
@@ -660,7 +752,7 @@ int run_test(int test_no)
 int main(int argc, char** argv)
 {
 	int rc = 0;
-	int count = 8; /* the number of test cases */
+	int count = 9; /* the number of test cases */
 	int i;
 #if defined(_WIN32)
 	WSADATA wsaData;

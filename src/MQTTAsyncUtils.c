@@ -1737,10 +1737,8 @@ static int MQTTAsync_processCommand(void)
 	{
 		if (command->command.type == CONNECT)
 		{
-			MQTTAsync_disconnectOptions opts = MQTTAsync_disconnectOptions_initializer;
-			MQTTAsync_disconnect(command->client, &opts); /* not "internal" because we don't want to call connection lost */
-			command->client->shouldBeConnected = 1; /* as above call is not "internal" we need to reset this */
-			/* The connect isn't connected, so the disconnect does nothing. Close its socket and end it, as
+			/* The connect isn't connected, so there is nothing to disconnect: MQTTAsync_disconnect isn't
+			 * called, as it would stop the automatic reconnect backoff. Close its socket and end it, as
 			 * a failed proxy connect leaves the state in progress, which would stop the next server URI
 			 * being tried and a connect from onFailure being accepted. */
 			MQTTAsync_closeOnly(command->client->c, MQTTREASONCODE_SUCCESS, NULL, 0);

@@ -2201,7 +2201,7 @@ static int test_server_disconnect1(struct Options options, int set_disconnected,
 	MyLog(LOGA_INFO, "Starting V5 test - server disconnect, %s disconnected callback%s",
 			set_disconnected ? "with" : "without", auto_reconnect ? ", disconnect from it with automatic reconnect" : "");
 	fprintf(xml, "<testcase classname=\"test11\" name=\"server disconnect %s disconnected%s\"",
-			set_disconnected ? "with" : "without", auto_reconnect ? " auto reconnect" : "");
+			set_disconnected ? "with" : "without", auto_reconnect ? ", disconnect from it with auto reconnect" : "");
 	global_start_time = start_clock();
 	memset(&test_server_disconnect_globals, 0, sizeof(test_server_disconnect_globals));
 	test_server_disconnect_globals.connected_in_disconnected = -1;
@@ -2273,13 +2273,25 @@ static int test_server_disconnect1(struct Options options, int set_disconnected,
 	test_server_disconnect_wait(&test_server_disconnect_globals.d_connected);
 	test_server_disconnect_wait(set_disconnected ? &test_server_disconnect_globals.disconnected :
 			&test_server_disconnect_globals.connection_lost);
-	/* give connectionLost time to be called, if it wrongly is (#1781), and with automatic
-	 * reconnect, longer than the retry interval, to see whether client c reconnects */
+	/* give connectionLost time to be called, if it wrongly is (#1781) */
 	#if defined(_WIN32)
-		Sleep(auto_reconnect ? 3000 : 200);
+		Sleep(200);
 	#else
-		usleep(auto_reconnect ? 3000000L : 200000L);
+		usleep(200000L);
 	#endif
+	if (auto_reconnect)
+	{
+		/* with automatic reconnect, wait long enough for client c to reconnect, if it wrongly does:
+		 * the retry interval is 1 second, but reconnects are only checked every 3 seconds */
+		int count = 0;
+
+		while (test_server_disconnect_globals.reconnected == 0 && ++count < 80)
+			#if defined(_WIN32)
+				Sleep(100);
+			#else
+				usleep(100000L);
+			#endif
+	}
 
 	assert("Client d should be connected", test_server_disconnect_globals.d_connected == 1,
 			"d_connected was %d\n", test_server_disconnect_globals.d_connected);
