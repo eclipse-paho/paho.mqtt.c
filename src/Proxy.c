@@ -110,14 +110,17 @@ int Proxy_connect(networkHandles *net, int ssl, const char *hostname, int defaul
 #if defined(OPENSSL)
 		}
 #endif
-		if ( i==0 && buf_len > 0 ) {
+		if (i == 0) {
+			if (buf_len <= 0) {
+				rc = SOCKET_ERROR;
+				goto exit;
+			}
 			++buf_len;
 			if ((buf = malloc( buf_len )) == NULL)
 			{
 				rc = PAHO_MEMORY_ERROR;
 				goto exit;
 			}
-
 		}
 	}
 	Log(TRACE_PROTOCOL, -1, "Proxy_connect: \"%s\"", buf);
