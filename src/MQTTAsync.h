@@ -33,6 +33,7 @@
  *    Ian Craggs - document the payload checks of MQTTAsync_send - issue #1766
  *    Ian Craggs - document API calls in callbacks, and in destroy's failure callbacks - issues #1750, #1751
  *    Ian Craggs - document MQTTASYNC_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
+ *    Roman Ondráček - document the callbacks for a server DISCONNECT, and disconnect from them - issue #1781
  *******************************************************************************/
 
 /********************************************************************/
@@ -418,6 +419,8 @@ typedef void MQTTAsync_deliveryComplete(void* context, MQTTAsync_token token);
  * MQTTAsync_setCallbacks(). It is called by the client library if the client
  * loses its connection to the server. The client application must take
  * appropriate action, such as trying to reconnect or reporting the problem.
+ * When an MQTT V5 server closes the connection by sending a disconnect packet,
+ * this function is called only if no MQTTAsync_disconnected() callback is set.
  * This function is executed on a separate thread to the one on which the
  * client application is running.
  *
@@ -451,6 +454,13 @@ typedef void MQTTAsync_connected(void* context, char* cause);
 /**
  * This is a callback function, which will be called when the client
  * library receives a disconnect packet from the server. This applies to MQTT V5 and above only.
+ * It is called after the client library has closed the connection, so the client
+ * is no longer connected. Unless the client library is already reconnecting (automatic
+ * reconnect, or more server URIs to try), MQTTAsync_connect() can be called from this
+ * callback. Calling MQTTAsync_disconnect() from it stops the client library reconnecting,
+ * including to the next server URI. It then returns ::MQTTASYNC_DISCONNECTED, which isn't
+ * an error here: the connection is already closed, so no disconnect callbacks are called.
+ * When it is set, MQTTAsync_connectionLost() is not called for this disconnection.
  *
  * <b>Note:</b> Neither MQTTAsync_create() nor MQTTAsync_destroy() should be
  * called within this callback.
@@ -1537,13 +1547,20 @@ typedef struct
   * messages which have not completed will be retried depending on the
   * cleansession settings for both the previous and the new connection (see
   * MQTTAsync_connectOptions.cleansession and MQTTAsync_connect()).
+  *
+  * Whether or not the client is connected, this function also stops automatic reconnect,
+  * and cancels a connect which is queued but not yet started. If that connect has a failure
+  * callback, it is called with the code ::MQTTASYNC_OPERATION_INCOMPLETE, on the calling
+  * thread, before this function returns. A connect which has already started is not
+  * stopped, and can go on to the next server URI.
   * @param handle A valid client handle from a successful call to
   * MQTTAsync_create().
   * @param options The client delays disconnection for up to this time (in
   * milliseconds) in order to allow in-flight message transfers to complete.
   * @return ::MQTTASYNC_SUCCESS if the client successfully disconnects from
-  * the server. An error code is returned if the client was unable to disconnect
-  * from the server
+  * the server. ::MQTTASYNC_DISCONNECTED is returned if the client isn't connected, as
+  * when this function is called from MQTTAsync_connectionLost() or MQTTAsync_disconnected().
+  * Another error code is returned if the client was unable to disconnect from the server
   */
 LIBMQTT_API int MQTTAsync_disconnect(MQTTAsync handle, const MQTTAsync_disconnectOptions* options);
 

@@ -49,6 +49,7 @@
  *    Ian Craggs - don't free a message while messageArrived is using it - security report #1570
  *    Ian Craggs - find the client for a continued or completed write, and send queued acks, with mqttclient_mutex
  *                 - security report #1307
+ *    Roman Ondráček - call either disconnected or connectionLost on a server DISCONNECT - issue #1781
  *******************************************************************************/
 
 /**
@@ -341,7 +342,8 @@ struct props_rc_parms
 	MQTTClients* m;
 	MQTTProperties* properties;
 	enum MQTTReasonCodes reasonCode;
-	int connection_lost; /* call connectionLost after disconnected */
+	MQTTClient_disconnected* disconnected; /* the callback and its context, read with mqttclient_mutex */
+	void* disconnected_context;
 };
 
 static void MQTTClient_terminate(void);
@@ -802,12 +804,7 @@ static thread_return_type WINAPI call_disconnected(void* context)
 {
 	struct props_rc_parms* pr = (struct props_rc_parms*)context;
 
-	(*(pr->m->disconnected))(pr->m->disconnected_context, pr->properties, pr->reasonCode);
-	if (pr->connection_lost && pr->m->cl)
-	{
-		Log(TRACE_MIN, -1, "Calling connectionLost for client %s", pr->m->c->clientID);
-		(*(pr->m->cl))(pr->m->context, NULL);
-	}
+	(*(pr->disconnected))(pr->disconnected_context, pr->properties, pr->reasonCode);
 	MQTTProperties_free(pr->properties);
 	free(pr->properties);
 	free(pr);
@@ -1010,8 +1007,9 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 					if (pack->header.bits.type == DISCONNECT)
 					{
 						/* The server is closing the connection, so close it here too, without sending
-						 * DISCONNECT back. Call disconnected, if set, and then connectionLost, as when
-						 * the connection is lost any other way (#1619) */
+						 * DISCONNECT back. The application is told about it once: by disconnected if
+						 * it is set, otherwise by connectionLost, as when the connection is lost any
+						 * other way - issues #1619, #1781 */
 						struct props_rc_parms* dp = NULL;
 						Ack* disc = (Ack*)pack;
 
@@ -1019,7 +1017,8 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 						{
 							dp->m = m;
 							dp->reasonCode = disc->rc;
-							dp->connection_lost = m->c->connected;
+							dp->disconnected = m->disconnected;
+							dp->disconnected_context = m->disconnected_context;
 							if ((dp->properties = malloc(sizeof(MQTTProperties))) != NULL)
 								*(dp->properties) = disc->properties;
 							else
@@ -1030,7 +1029,8 @@ static thread_return_type WINAPI MQTTClient_run(void* n)
 						}
 						if (dp == NULL)
 							MQTTProperties_free(&disc->properties);
-						/* with a disconnected callback, connectionLost is called after it, by call_disconnected */
+						/* with a disconnected callback, connectionLost isn't called, unless there
+						 * is no memory to call disconnected */
 						MQTTClient_disconnect1(m, 10, dp == NULL, 1, MQTTREASONCODE_SUCCESS, NULL, 0);
 						if (dp)
 						{

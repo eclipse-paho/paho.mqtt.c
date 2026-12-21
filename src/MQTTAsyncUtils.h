@@ -20,6 +20,7 @@
  * Contributors:
  *    Ian Craggs - initial implementation and documentation
  *    Ian Craggs - the destroying flag and the mqttasync_mutex helpers - issues #1750, #1751
+ *    Roman Ondráček - record that disconnect was called from connectionLost - issue #1781
  *******************************************************************************/
 
 #if !defined(MQTTASYNCUTILS_H_)
@@ -130,6 +131,7 @@ typedef struct MQTTAsync_struct
 	/* added for offline buffering */
 	MQTTAsync_createOptions* createOptions;
 	int shouldBeConnected;
+	int disconnectCalled; /* the application has called disconnect: cleared before, and checked after, the callbacks for a lost connection */
 	int noBufferedMessages; /* the current number of buffered (publish) messages for this client */
 
 	/* added for automatic reconnect */

@@ -24,6 +24,7 @@
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - remove const from eyecatchers #168
  *    Ian Craggs - document MQTTCLIENT_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
+ *    Roman Ondráček - document the callbacks for a server DISCONNECT - issue #1781
  *******************************************************************************/
 
 /**
@@ -407,6 +408,8 @@ typedef void MQTTClient_deliveryComplete(void* context, MQTTClient_deliveryToken
  * MQTTClient_setCallbacks(). It is called by the client library if the client
  * loses its connection to the server. The client application must take
  * appropriate action, such as trying to reconnect or reporting the problem.
+ * When an MQTT V5 server closes the connection by sending a disconnect packet,
+ * this function is called only if no MQTTClient_disconnected() callback is set.
  * This function is executed on a separate thread to the one on which the
  * client application is running.
  * @param context A pointer to the <i>context</i> value originally passed to
@@ -452,6 +455,8 @@ LIBMQTT_API int MQTTClient_setCallbacks(MQTTClient handle, void* context, MQTTCl
 /**
  * This is a callback function, which will be called when the a disconnect
  * packet is received from the server.  This applies to MQTT V5 and above only.
+ * It is called after the client library has closed the connection.
+ * When it is set, MQTTClient_connectionLost() is not called for this disconnection.
  * @param context A pointer to the <i>context</i> value originally passed to
  * ::MQTTClient_setDisconnected(), which contains any application-specific context.
  * @param properties The MQTT V5 properties received with the disconnect, if any.

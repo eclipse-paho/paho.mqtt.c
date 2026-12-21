@@ -2041,6 +2041,16 @@ if(PAHO_BUILD_STATIC)
 		COMMAND "test11-static" "--test_no" "10" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
 	)
 	
+	add_test(
+		NAME test11-11-server_disconnect_no_disconnected-static
+		COMMAND "test11-static" "--test_no" "11" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
+	add_test(
+		NAME test11-12-server_disconnect_auto_reconnect-static
+		COMMAND "test11-static" "--test_no" "12" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
 	set_tests_properties(
 		test11-1-client_topic_aliases-static
 		test11-2-server_topic_aliases-static
@@ -2052,6 +2062,8 @@ if(PAHO_BUILD_STATIC)
 		test11-8-subscribe_options-static
 		test11-9-shared_subscriptions-static
 		test11-10-server_disconnect-static
+		test11-11-server_disconnect_no_disconnected-static
+		test11-12-server_disconnect_auto_reconnect-static
 		PROPERTIES TIMEOUT 540
 	)
 endif()
@@ -2110,6 +2122,16 @@ if(PAHO_BUILD_SHARED)
 		COMMAND "test11" "--test_no" "10" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
 	)
 	
+	add_test(
+		NAME test11-11-server_disconnect_no_disconnected
+		COMMAND "test11" "--test_no" "11" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
+	add_test(
+		NAME test11-12-server_disconnect_auto_reconnect
+		COMMAND "test11" "--test_no" "12" "--connection" ${MQTT_TEST_BROKER} "--proxy_connection" ${MQTT_TEST_PROXY}
+	)
+	
 	set_tests_properties(
 		test11-1-client_topic_aliases
 		test11-2-server_topic_aliases
@@ -2121,6 +2143,8 @@ if(PAHO_BUILD_SHARED)
 		test11-8-subscribe_options
 		test11-9-shared_subscriptions
 		test11-10-server_disconnect
+		test11-11-server_disconnect_no_disconnected
+		test11-12-server_disconnect_auto_reconnect
 		PROPERTIES TIMEOUT 540
 	)
 endif()
@@ -2600,6 +2624,36 @@ if(PAHO_BUILD_STATIC)
 		NAME test_issue1661-8-auto-reconnect-after-failed-connect-unresolvable-last-static
 		COMMAND "test_issue1661-static" "--test_no" "8"
 	)
+
+	add_test(
+		NAME test_issue1661-9-auto-reconnect-backoff-static
+		COMMAND "test_issue1661-static" "--test_no" "9"
+	)
+
+	add_test(
+		NAME test_issue1661-10-disconnect-from-connectionlost-static
+		COMMAND "test_issue1661-static" "--test_no" "10"
+	)
+
+	add_test(
+		NAME test_issue1661-11-disconnect-from-disconnected-static
+		COMMAND "test_issue1661-static" "--test_no" "11"
+	)
+
+	add_test(
+		NAME test_issue1661-12-disconnect-cancels-queued-connect-static
+		COMMAND "test_issue1661-static" "--test_no" "12"
+	)
+
+	add_test(
+		NAME test_issue1661-13-disconnect-from-subscribe-failure-static
+		COMMAND "test_issue1661-static" "--test_no" "13"
+	)
+
+	add_test(
+		NAME test_issue1661-14-disconnect-then-connect-static
+		COMMAND "test_issue1661-static" "--test_no" "14"
+	)
 endif()
 
 if(PAHO_BUILD_SHARED)
@@ -2644,6 +2698,36 @@ if(PAHO_BUILD_SHARED)
 	add_test(
 		NAME test_issue1661-8-auto-reconnect-after-failed-connect-unresolvable-last
 		COMMAND "test_issue1661" "--test_no" "8"
+	)
+
+	add_test(
+		NAME test_issue1661-9-auto-reconnect-backoff
+		COMMAND "test_issue1661" "--test_no" "9"
+	)
+
+	add_test(
+		NAME test_issue1661-10-disconnect-from-connectionlost
+		COMMAND "test_issue1661" "--test_no" "10"
+	)
+
+	add_test(
+		NAME test_issue1661-11-disconnect-from-disconnected
+		COMMAND "test_issue1661" "--test_no" "11"
+	)
+
+	add_test(
+		NAME test_issue1661-12-disconnect-cancels-queued-connect
+		COMMAND "test_issue1661" "--test_no" "12"
+	)
+
+	add_test(
+		NAME test_issue1661-13-disconnect-from-subscribe-failure
+		COMMAND "test_issue1661" "--test_no" "13"
+	)
+
+	add_test(
+		NAME test_issue1661-14-disconnect-then-connect
+		COMMAND "test_issue1661" "--test_no" "14"
 	)
 endif()
 
