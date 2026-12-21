@@ -20,6 +20,7 @@
  * Contributors:
  *    Ian Craggs - initial implementation, with the scenario from
  *                 Thomas Nielens' reproducer in issue 1661 and PR 1670
+ *    Roman Ondráček - test the reconnect backoff, and disconnect from callbacks - issue #1781
  *******************************************************************************/
 
 /**
@@ -39,6 +40,13 @@
  *
  * Test 9 checks that the automatic reconnect interval still doubles when each connect fails
  * at once, because the host name doesn't resolve (#1781).
+ * Tests 10 and 11 check that MQTTAsync_disconnect, called from connectionLost or disconnected,
+ * stops the client connecting to the next server in the list (#1781).
+ * Test 12 checks that MQTTAsync_disconnect cancels a queued connect, and that the connect's
+ * failure callback is called once, even if the client reconnects.
+ * Test 13 is as test 10, but calls MQTTAsync_disconnect from the failure callback of a subscribe.
+ * Test 14 checks that a new connect made in connectionLost, after a disconnect, succeeds
+ * without its failure callback being called.
  */
 
 #include <string.h>
@@ -253,14 +261,20 @@ static void* server_thread(void* arg)
 			if ((type >> 4) == 1) /* CONNECT */
 			{
 				/* return code 0 accepts the connection, 3 is "server unavailable" */
-				unsigned char connack[] = {0x20, 0x02, 0x00, 0x00};
+				unsigned char connack[] = {0x20, 0x02, 0x00, 0x00, 0x00};
+				int connack_len = 4;
 
 				s->attempts++;
 				MyLog(LOGA_DEBUG, "%s server: CONNECT %d, %s", s->name, s->attempts,
 						s->available ? "accepting" : "refusing");
 				if (!s->available)
 					connack[3] = 0x03;
-				send(fd, (char*)connack, sizeof(connack), 0);
+				if (len > 6 && buf[6] == 5) /* MQTT 5: add an empty property list */
+				{
+					connack[1] = 0x03;
+					connack_len = 5;
+				}
+				send(fd, (char*)connack, connack_len, 0);
 				if (!s->available)
 					break;
 				s->connected = 1;
@@ -629,7 +643,7 @@ exit:
 
 /* the times, in milliseconds, of the automatic reconnect attempts, from the library's trace */
 #define MAX_ATTEMPTS 10
-struct
+static struct
 {
 	volatile int count;
 	long times[MAX_ATTEMPTS];
@@ -647,7 +661,7 @@ static long now_ms(void)
 #endif
 }
 
-void backoffTrace(enum MQTTASYNC_TRACE_LEVELS level, char* message)
+static void backoffTrace(enum MQTTASYNC_TRACE_LEVELS level, char* message)
 {
 	if (strstr(message, "Automatically attempting to reconnect") && attempts.count < MAX_ATTEMPTS)
 	{
@@ -658,10 +672,11 @@ void backoffTrace(enum MQTTASYNC_TRACE_LEVELS level, char* message)
 
 /*
  * Connect, with automatic reconnect, to a host name that never resolves, so that each connect
- * fails at once. The retry interval must double after each failure: from 2 seconds, the gaps
- * between the attempts are at least about 3.3, then 6.6 seconds, as the jitter takes up to a
- * sixth off. Reconnects are checked only every 3 seconds, so without the doubling the gaps
- * stay at about 3 seconds.
+ * fails at once. The retry interval must double after each failure: from 2 seconds, then 4
+ * and 8, which the jitter makes 3 to 4 seconds before the second attempt and 6 to 9 seconds
+ * before the third. Reconnects are checked only every 3 seconds, so without the doubling the
+ * interval stays at 1 to 2 seconds, and the gaps at 3 to 4 seconds.
+ * A slow DNS lookup only makes the gaps longer.
  */
 static int reconnect_backoff(char* testname)
 {
@@ -694,7 +709,10 @@ static int reconnect_backoff(char* testname)
 	if (rc != MQTTASYNC_SUCCESS)
 		goto destroy;
 
-	wait_for(&attempts.count, 3, 40000L);
+	/* up to 60 seconds, as each lookup can take 10 seconds with an unreachable name server */
+	wait_for(&attempts.count, 3, 60000L);
+	/* stop the trace callback, which runs on the library's threads, before reading the times */
+	MQTTAsync_setTraceCallback(NULL);
 	assert("three reconnect attempts", attempts.count >= 3, "there were %d\n", attempts.count);
 	for (i = 1; i < attempts.count; ++i)
 		MyLog(LOGA_INFO, "Gap before reconnect attempt %d: %ld ms", i + 1, attempts.times[i] - attempts.times[i - 1]);
@@ -709,6 +727,204 @@ destroy:
 	MQTTAsync_setTraceLevel(MQTTASYNC_TRACE_ERROR);
 	MQTTAsync_destroy(&c);
 exit:
+	MyLog(LOGA_INFO, "%s: test %s. %d failures.", (failures == 0) ? "passed" : "failed", testname, failures);
+	return failures;
+}
+
+
+static struct
+{
+	volatile int called;         /* the callback under test has finished */
+	volatile int disconnect_rc;
+	volatile int connect_rc;
+	volatile int failure_code;
+} in_callback;
+
+static void disconnectInConnectionLost(void* context, char* cause)
+{
+	MyLog(LOGA_DEBUG, "In connectionLost callback, calling disconnect");
+	in_callback.disconnect_rc = MQTTAsync_disconnect((MQTTAsync)context, NULL);
+	in_callback.called++;
+}
+
+static void disconnectInDisconnected(void* context, MQTTProperties* props, enum MQTTReasonCodes reasonCode)
+{
+	MyLog(LOGA_DEBUG, "In disconnected callback, reason code %d, calling disconnect", reasonCode);
+	in_callback.disconnect_rc = MQTTAsync_disconnect((MQTTAsync)context, NULL);
+	in_callback.called++;
+}
+
+static void onQueuedConnectFailure(void* context, MQTTAsync_failureData* response)
+{
+	MyLog(LOGA_DEBUG, "In queued connect onFailure callback, code %d", response->code);
+	in_callback.failure_code = response->code;
+	results.connect_failure++;
+}
+
+/* the library's threads can't start the connect until this callback returns, so it is still queued */
+static void connectThenDisconnectInConnectionLost(void* context, char* cause)
+{
+	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer;
+
+	MyLog(LOGA_DEBUG, "In connectionLost callback, calling connect then disconnect");
+	opts.cleansession = 1;
+	opts.MQTTVersion = MQTTVERSION_3_1_1;
+	opts.onSuccess = onConnect;
+	opts.onFailure = onQueuedConnectFailure;
+	in_callback.connect_rc = MQTTAsync_connect((MQTTAsync)context, &opts);
+	in_callback.disconnect_rc = MQTTAsync_disconnect((MQTTAsync)context, NULL);
+	in_callback.called++;
+}
+
+static void disconnectInSubscribeFailure(void* context, MQTTAsync_failureData* response)
+{
+	MyLog(LOGA_DEBUG, "In subscribe onFailure callback, calling disconnect");
+	in_callback.disconnect_rc = MQTTAsync_disconnect((MQTTAsync)context, NULL);
+	in_callback.called++;
+}
+
+static void disconnectThenConnectInConnectionLost(void* context, char* cause)
+{
+	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer;
+
+	MyLog(LOGA_DEBUG, "In connectionLost callback, calling disconnect then connect");
+	opts.cleansession = 1;
+	opts.MQTTVersion = MQTTVERSION_3_1_1;
+	opts.onSuccess = onConnect;
+	opts.onFailure = onConnectFailure;
+	in_callback.disconnect_rc = MQTTAsync_disconnect((MQTTAsync)context, NULL);
+	in_callback.connect_rc = MQTTAsync_connect((MQTTAsync)context, &opts);
+	in_callback.called++;
+}
+
+enum disconnect_from { FROM_CONNECTION_LOST, FROM_DISCONNECTED, AFTER_CONNECT, FROM_SUBSCRIBE_FAILURE, BEFORE_CONNECT };
+
+/*
+ * Connect to the first server, which then closes the connection. Call MQTTAsync_disconnect
+ * from a callback, and check that neither server gets another CONNECT, unless the callback
+ * then asks for one.
+ */
+static int disconnect_in_callback(char* testname, enum disconnect_from from)
+{
+	MQTTAsync c = NULL;
+	MQTTAsync_createOptions createOpts = MQTTAsync_createOptions_initializer;
+	MQTTAsync_connectOptions opts = MQTTAsync_connectOptions_initializer;
+	MQTTAsync_connectOptions opts5 = MQTTAsync_connectOptions_initializer5;
+	char* uris[2];
+	int rc;
+
+	MyLog(LOGA_INFO, "Starting %s", testname);
+	failures = 0;
+	memset(&results, '\0', sizeof(results));
+	memset(&in_callback, '\0', sizeof(in_callback));
+
+	rc = start_server(&servers[0]);
+	assert("first server started", rc == 0, "rc was %d\n", rc);
+	rc = start_server(&servers[1]);
+	assert("second server started", rc == 0, "rc was %d\n", rc);
+	if (failures)
+		goto exit;
+	uris[0] = servers[0].uri;
+	uris[1] = servers[1].uri;
+
+	if (from == FROM_DISCONNECTED)
+	{
+		createOpts.MQTTVersion = MQTTVERSION_5;
+		opts = opts5;
+	}
+	else
+	{
+		opts.cleansession = 1;
+		opts.MQTTVersion = MQTTVERSION_3_1_1;
+	}
+	rc = MQTTAsync_createWithOptions(&c, uris[0], "issue1781", MQTTCLIENT_PERSISTENCE_NONE, NULL, &createOpts);
+	assert("good rc from create", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+	if (rc != MQTTASYNC_SUCCESS)
+		goto exit;
+	MQTTAsync_setCallbacks(c, c, (from == FROM_CONNECTION_LOST) ? disconnectInConnectionLost :
+			(from == AFTER_CONNECT) ? connectThenDisconnectInConnectionLost :
+			(from == BEFORE_CONNECT) ? disconnectThenConnectInConnectionLost : connectionLost, messageArrived, NULL);
+	if (from == FROM_DISCONNECTED)
+		MQTTAsync_setDisconnected(c, c, disconnectInDisconnected);
+	MQTTAsync_setConnected(c, NULL, connected);
+
+	if (from != AFTER_CONNECT)
+	{
+		opts.serverURIs = uris;
+		opts.serverURIcount = 2;
+		opts.automaticReconnect = 1;
+		opts.minRetryInterval = 1;
+		opts.maxRetryInterval = 1;
+	}
+	rc = MQTTAsync_connect(c, &opts);
+	assert("good rc from connect", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+	if (rc != MQTTASYNC_SUCCESS)
+		goto exit;
+	wait_for(&results.connected, 1, 5000L);
+	assert("connected to the first server", results.connected == 1 && servers[0].attempts == 1,
+			"connected %d, CONNECTs %d\n", results.connected, servers[0].attempts);
+	if (failures)
+		goto exit;
+
+	if (from == FROM_DISCONNECTED)
+	{
+		unsigned char disconnect[] = {0xE0, 0x02, 0x8B, 0x00}; /* server shutting down, no properties */
+		send(servers[0].fd, (char*)disconnect, sizeof(disconnect), 0);
+	}
+	else
+	{
+		if (from == FROM_SUBSCRIBE_FAILURE)
+		{
+			MQTTAsync_responseOptions ropts = MQTTAsync_responseOptions_initializer;
+
+			ropts.onFailure = disconnectInSubscribeFailure;
+			ropts.context = c;
+			rc = MQTTAsync_subscribe(c, "issue1781", 0, &ropts); /* the server never answers it */
+			assert("good rc from subscribe", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+			MySleep(500L); /* let it be sent */
+		}
+		drop_connection(&servers[0]);
+	}
+
+	wait_for(&in_callback.called, 1, 5000L);
+	assert("callback called once", in_callback.called == 1, "called %d times\n", in_callback.called);
+	assert("disconnect returned MQTTASYNC_DISCONNECTED", in_callback.disconnect_rc == MQTTASYNC_DISCONNECTED,
+			"rc was %d\n", in_callback.disconnect_rc);
+	if (from == BEFORE_CONNECT)
+	{
+		wait_for(&results.connect_success, 1, 5000L);
+		assert("new connect succeeded", results.connect_success == 1, "onSuccess called %d times\n", results.connect_success);
+		assert("new connect didn't fail", results.connect_failure == 0, "onFailure called %d times\n", results.connect_failure);
+		goto exit;
+	}
+	/* the retry interval is 1 second, but reconnects are only checked every 3 seconds */
+	wait_for(&results.connected, 2, 7000L);
+	assert("no more CONNECTs", servers[0].attempts == 1 && servers[1].attempts == 0,
+			"CONNECTs to the first server %d, to the second %d\n", servers[0].attempts, servers[1].attempts);
+	assert("not connected", !MQTTAsync_isConnected(c), "isConnected was %d\n", MQTTAsync_isConnected(c));
+	if (from == FROM_DISCONNECTED)
+		assert("connectionLost not called", results.connection_lost == 0, "called %d times\n", results.connection_lost);
+	if (from == AFTER_CONNECT)
+	{
+		assert("good rc from connect in callback", in_callback.connect_rc == MQTTASYNC_SUCCESS,
+				"rc was %d\n", in_callback.connect_rc);
+		assert("queued connect failed once", results.connect_failure == 1, "onFailure called %d times\n", results.connect_failure);
+		assert("failure code is MQTTASYNC_OPERATION_INCOMPLETE", in_callback.failure_code == MQTTASYNC_OPERATION_INCOMPLETE,
+				"code was %d\n", in_callback.failure_code);
+		rc = MQTTAsync_reconnect(c);
+		assert("good rc from reconnect", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
+		wait_for(&results.connected, 2, 5000L);
+		assert("reconnected", results.connected == 2, "connected called %d times\n", results.connected);
+		MQTTAsync_destroy(&c); /* fails anything outstanding */
+		assert("cancelled connect's onSuccess not called", results.connect_success == 0, "onSuccess called %d times\n", results.connect_success);
+		assert("onFailure not called again", results.connect_failure == 1, "onFailure called %d times\n", results.connect_failure);
+	}
+
+exit:
+	if (c)
+		MQTTAsync_destroy(&c);
+	stop_server(&servers[0]);
+	stop_server(&servers[1]);
 	MyLog(LOGA_INFO, "%s: test %s. %d failures.", (failures == 0) ? "passed" : "failed", testname, failures);
 	return failures;
 }
@@ -744,6 +960,21 @@ int run_test(int test_no)
 				AUTOMATIC_RECONNECT, 1);
 	case 9:
 		return reconnect_backoff("test1661-9 - automatic reconnect interval doubles when each connect fails at once");
+	case 10:
+		return disconnect_in_callback("test1661-10 - disconnect from connectionLost, with another server to try",
+				FROM_CONNECTION_LOST);
+	case 11:
+		return disconnect_in_callback("test1661-11 - disconnect from disconnected, with another server to try",
+				FROM_DISCONNECTED);
+	case 12:
+		return disconnect_in_callback("test1661-12 - disconnect cancels a queued connect",
+				AFTER_CONNECT);
+	case 13:
+		return disconnect_in_callback("test1661-13 - disconnect from a subscribe's onFailure, with another server to try",
+				FROM_SUBSCRIBE_FAILURE);
+	case 14:
+		return disconnect_in_callback("test1661-14 - disconnect then connect from connectionLost",
+				BEFORE_CONNECT);
 	}
 	return 0;
 }
@@ -752,7 +983,7 @@ int run_test(int test_no)
 int main(int argc, char** argv)
 {
 	int rc = 0;
-	int count = 9; /* the number of test cases */
+	int count = 14; /* the number of test cases */
 	int i;
 #if defined(_WIN32)
 	WSADATA wsaData;

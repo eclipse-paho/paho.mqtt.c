@@ -19,6 +19,7 @@
  *
  * Contributors:
  *    Ian Craggs - initial implementation
+ *    Roman Ondráček - connectionLost isn't called when disconnected is set - issue #1781
  *******************************************************************************/
 
 /**

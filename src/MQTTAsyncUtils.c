@@ -32,6 +32,8 @@
  *    Ian Craggs - match an ack to a command of the right type - security report #1568
  *    Ian Craggs - find the client for a continued write, and send queued acks, with mqttasync_mutex - security report #1307
  *    Ian Craggs - fail the requests which can't complete when the connection is closed - issue #1689
+ *    Roman Ondráček - call either disconnected or connectionLost on a server DISCONNECT, and
+ *                     stop reconnecting when disconnect is called from them - issue #1781
  *******************************************************************************/
 
 #include <stdlib.h>
@@ -1737,10 +1739,8 @@ static int MQTTAsync_processCommand(void)
 	{
 		if (command->command.type == CONNECT)
 		{
-			/* The connect isn't connected, so there is nothing to disconnect: MQTTAsync_disconnect isn't
-			 * called, as it would stop the automatic reconnect backoff. Close its socket and end it, as
-			 * a failed proxy connect leaves the state in progress, which would stop the next server URI
-			 * being tried and a connect from onFailure being accepted. */
+			/* End the connect, as a failed proxy connect leaves it in progress, which would block the
+			 * next one. Don't call MQTTAsync_disconnect: it would stop the automatic reconnect. */
 			MQTTAsync_closeOnly(command->client->c, MQTTREASONCODE_SUCCESS, NULL, 0);
 		}
 		else
@@ -1805,9 +1805,7 @@ exit:
 
 /**
  * Close the connection, then connect to the next server URI or start retrying to connect.
- * @param callConnectionLost whether to call connectionLost if the client was connected. It isn't
- * called when the server sends DISCONNECT and a disconnected callback is set, which reports the
- * closed connection instead (#1781).
+ * @param callConnectionLost whether to call connectionLost if the client was connected
  */
 static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect, int callConnectionLost)
 {
@@ -1826,15 +1824,28 @@ static void nextOrClose(MQTTAsyncs* m, int rc, char* message, int sendDisconnect
 		more_to_try = MQTTAsync_checkConn(&m->connect, m, was_connected);
 	if (more_to_try)
 	{
-		MQTTAsync_queuedCommand* conn;
-
-		MQTTAsync_closeOnly(m->c, reasonCode, NULL, sendDisconnect);
+		m->disconnectCalled = 0;
+		MQTTAsync_closeOnly(m->c, reasonCode, NULL, sendDisconnect); /* can call failure callbacks */
 		if (callConnectionLost && m->cl && was_connected)
 		{
 			Log(TRACE_MIN, -1, "Calling connectionLost for client %s", m->c->clientID);
 				(*(m->cl))(m->clContext, NULL);
 			connectionLost_called = 1;
 		}
+		if (m->disconnectCalled) /* from one of these callbacks */
+		{
+			more_to_try = 0;
+			if (was_connected) /* so any callbacks in m->connect are for a new connect */
+			{
+				MQTTAsync_closeSession(m->c, reasonCode, NULL, sendDisconnect);
+				goto exit;
+			}
+		}
+	}
+	if (more_to_try)
+	{
+		MQTTAsync_queuedCommand* conn;
+
 		/* put the connect command back to the head of the command queue, using the next serverURI */
 		if ((conn = malloc(sizeof(MQTTAsync_queuedCommand))) == NULL)
 			goto exit;
@@ -2675,12 +2686,8 @@ thread_return_type WINAPI MQTTAsync_receiveThread(void* n)
 
 					disc->properties = no_props; /* kept for the disconnected callback */
 					rc = MQTTProtocol_handleDisconnects(pack, m->c->net.socket);
-					/* Close the connection before calling disconnected, so that the client isn't
-					 * connected in the callback, and can be connected again from it. The application
-					 * is told about the closed connection once: by disconnected if it is set,
-					 * otherwise by connectionLost - issues #1619, #1781.
-					 * sendDisconnect = 0: don't send disconnect packet back. connected is left
-					 * set so that nextOrClose can call connectionLost. */
+					/* Close the connection first, so that the client can be connected again from
+					 * disconnected. If that isn't set, call connectionLost - issues #1619, #1781 */
 					nextOrClose(m, discrc, "Received disconnect", 0, disconnected == NULL);
 					if (disconnected)
 					{
@@ -3021,6 +3028,46 @@ void setRetryLoopInterval(int keepalive)
 }
 
 
+/**
+ * Remove a client's queued connect, if any, and call its failure callback.
+ * Called with mqttasync_mutex held.
+ * @param m the client
+ */
+static void MQTTAsync_cancelQueuedConnect(MQTTAsyncs* m)
+{
+	ListElement* current = NULL;
+	MQTTAsync_queuedCommand* conn = NULL;
+
+	FUNC_ENTRY;
+	MQTTAsync_lock_mutex(mqttcommand_mutex);
+	while (ListNextElement(MQTTAsync_commands, &current))
+	{
+		MQTTAsync_queuedCommand* cmd = (MQTTAsync_queuedCommand*)(current->content);
+
+		if (cmd->client == m && cmd->command.type == CONNECT)
+		{
+			conn = cmd;
+			ListDetach(MQTTAsync_commands, conn);
+			break;
+		}
+	}
+	MQTTAsync_unlock_mutex(mqttcommand_mutex);
+	if (conn)
+	{
+		Log(TRACE_MIN, -1, "Queued connect removed for client %s", m->c->clientID);
+		/* keep the connect for MQTTAsync_reconnect, but call its callbacks only once */
+		m->connect = conn->command;
+		m->connect.onSuccess = NULL;
+		m->connect.onFailure = NULL;
+		m->connect.onSuccess5 = NULL;
+		m->connect.onFailure5 = NULL;
+		MQTTAsync_callIncomplete(m, conn);
+		MQTTAsync_freeCommand(conn);
+	}
+	FUNC_EXIT;
+}
+
+
 int MQTTAsync_disconnect1(MQTTAsync handle, const MQTTAsync_disconnectOptions* options, int internal)
 {
 	MQTTAsyncs* m = handle;
@@ -3035,11 +3082,12 @@ int MQTTAsync_disconnect1(MQTTAsync handle, const MQTTAsync_disconnectOptions* o
 	}
 	if (!internal)
 	{
-		/* the application wants to stay disconnected, so stop any automatic reconnect: one is
-		 * already scheduled when disconnect is called from disconnected or connectionLost */
+		/* stop any reconnect, which may already be scheduled or queued */
 		m->shouldBeConnected = 0;
 		m->retrying = 0;
 		m->reconnectNow = 0;
+		m->disconnectCalled = 1;
+		MQTTAsync_cancelQueuedConnect(m);
 	}
 	if (m->c->connected == 0)
 	{

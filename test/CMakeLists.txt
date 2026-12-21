@@ -2629,6 +2629,31 @@ if(PAHO_BUILD_STATIC)
 		NAME test_issue1661-9-auto-reconnect-backoff-static
 		COMMAND "test_issue1661-static" "--test_no" "9"
 	)
+
+	add_test(
+		NAME test_issue1661-10-disconnect-from-connectionlost-static
+		COMMAND "test_issue1661-static" "--test_no" "10"
+	)
+
+	add_test(
+		NAME test_issue1661-11-disconnect-from-disconnected-static
+		COMMAND "test_issue1661-static" "--test_no" "11"
+	)
+
+	add_test(
+		NAME test_issue1661-12-disconnect-cancels-queued-connect-static
+		COMMAND "test_issue1661-static" "--test_no" "12"
+	)
+
+	add_test(
+		NAME test_issue1661-13-disconnect-from-subscribe-failure-static
+		COMMAND "test_issue1661-static" "--test_no" "13"
+	)
+
+	add_test(
+		NAME test_issue1661-14-disconnect-then-connect-static
+		COMMAND "test_issue1661-static" "--test_no" "14"
+	)
 endif()
 
 if(PAHO_BUILD_SHARED)
@@ -2678,6 +2703,31 @@ if(PAHO_BUILD_SHARED)
 	add_test(
 		NAME test_issue1661-9-auto-reconnect-backoff
 		COMMAND "test_issue1661" "--test_no" "9"
+	)
+
+	add_test(
+		NAME test_issue1661-10-disconnect-from-connectionlost
+		COMMAND "test_issue1661" "--test_no" "10"
+	)
+
+	add_test(
+		NAME test_issue1661-11-disconnect-from-disconnected
+		COMMAND "test_issue1661" "--test_no" "11"
+	)
+
+	add_test(
+		NAME test_issue1661-12-disconnect-cancels-queued-connect
+		COMMAND "test_issue1661" "--test_no" "12"
+	)
+
+	add_test(
+		NAME test_issue1661-13-disconnect-from-subscribe-failure
+		COMMAND "test_issue1661" "--test_no" "13"
+	)
+
+	add_test(
+		NAME test_issue1661-14-disconnect-then-connect
+		COMMAND "test_issue1661" "--test_no" "14"
 	)
 endif()
 

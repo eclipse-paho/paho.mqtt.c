@@ -24,6 +24,7 @@
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - remove const from eyecatchers #168
  *    Ian Craggs - document MQTTCLIENT_BAD_STRUCTURE for fields longer than 65535 bytes - issue #1746
+ *    Roman Ondráček - document the callbacks for a server DISCONNECT - issue #1781
  *******************************************************************************/
 
 /**

@@ -22,6 +22,7 @@
  *    Ian Craggs - MQTT 3.1.1 support
  *    Ian Craggs - test8 - failure callbacks
  *    Ian Craggs - MQTT V5
+ *    Roman Ondráček - test the callbacks for a server DISCONNECT - issue #1781
  *******************************************************************************/
 
 

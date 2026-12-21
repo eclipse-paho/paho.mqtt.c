@@ -49,6 +49,7 @@
  *    Ian Craggs - don't free a message while messageArrived is using it - security report #1570
  *    Ian Craggs - find the client for a continued or completed write, and send queued acks, with mqttclient_mutex
  *                 - security report #1307
+ *    Roman Ondráček - call either disconnected or connectionLost on a server DISCONNECT - issue #1781
  *******************************************************************************/
 
 /**
