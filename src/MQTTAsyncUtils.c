@@ -75,7 +75,7 @@ static void MQTTProtocol_checkPendingWrites(void);
 static void MQTTAsync_freeCommand1(MQTTAsync_queuedCommand *command);
 static void MQTTAsync_freeCommand(MQTTAsync_queuedCommand *command);
 static int MQTTAsync_processCommand(void);
-static void MQTTAsync_checkTimeouts(void);
+static int MQTTAsync_checkTimeouts(int timeout);
 static int MQTTAsync_completeConnection(MQTTAsyncs* m, Connack* connack);
 static void MQTTAsync_stop(void);
 static void MQTTAsync_closeOnly(Clients* client, enum MQTTReasonCodes reasonCode, MQTTProperties* props, int sendDisconnect);
@@ -1906,25 +1906,54 @@ exit:
 }
 
 
-static void MQTTAsync_checkTimeouts(void)
+/**
+ * Check the clients for expired timeouts, and say how long the send thread can wait
+ * before the next check is needed.
+ *
+ * A pending disconnect is checked on every call.  It can become ready to close at any
+ * time: when the last in-flight PUBACK or PUBCOMP arrives (which wakes the send thread),
+ * or when its timeout expires, so it mustn't wait for the periodic check (#1776).  The
+ * connect timeout and automatic reconnect checks stay on their 3 second schedule.
+ *
+ * @param timeout the send thread's normal wait in milliseconds
+ * @return the time in milliseconds to wait until the next check, at most timeout, or
+ *         the time until the earliest pending disconnect timeout expires
+ */
+static int MQTTAsync_checkTimeouts(int timeout)
 {
 	ListElement* current = NULL;
 	static START_TIME_TYPE last = START_TIME_ZERO;
 	START_TIME_TYPE now;
+	int wait = timeout;
+	int periodic;
 
 	FUNC_ENTRY;
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	now = MQTTTime_now();
-	if (MQTTTime_difftime(now, last) < (DIFF_TIME_TYPE)3000)
-		goto exit;
-	last = now;
+	periodic = (MQTTTime_difftime(now, last) >= (DIFF_TIME_TYPE)3000);
+	if (periodic)
+		last = now;
 	while (ListNextElement(MQTTAsync_handles, &current))		/* for each client */
 	{
 		MQTTAsyncs* m = (MQTTAsyncs*)(current->content);
 
 		/* check disconnect timeout */
 		if (m->c->connect_state == DISCONNECTING)
+		{
 			MQTTAsync_checkDisconnect(m, &m->disconnect);
+			if (m->c->connect_state == DISCONNECTING)
+			{
+				/* still waiting for in-flight messages: wake up when its timeout expires */
+				ELAPSED_TIME_TYPE limit = (ELAPSED_TIME_TYPE)m->disconnect.details.dis.timeout;
+				ELAPSED_TIME_TYPE elapsed = MQTTTime_elapsed(m->disconnect.start_time);
+				ELAPSED_TIME_TYPE remaining = (elapsed < limit) ? limit - elapsed : 0;
+
+				if (remaining < (ELAPSED_TIME_TYPE)wait)
+					wait = (int)remaining;
+			}
+		}
+		if (!periodic)
+			continue;
 
 		/* check connect timeout: not when disconnecting, which has its own timeout (#1541) */
 		if (m->c->connect_state != NOT_IN_PROGRESS && m->c->connect_state != DISCONNECTING &&
@@ -2003,7 +2032,8 @@ static void MQTTAsync_checkTimeouts(void)
 	}
 exit:
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
-	FUNC_EXIT;
+	FUNC_EXIT_RC(wait);
+	return wait;
 }
 
 
@@ -2059,6 +2089,7 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 	{
 		int rc;
 		int command_count = 0;
+		int wait;
 
 		MQTTAsync_lock_mutex(mqttcommand_mutex);
 		command_count = MQTTAsync_commands->count;
@@ -2071,10 +2102,11 @@ thread_return_type WINAPI MQTTAsync_sendThread(void* n)
 			command_count = MQTTAsync_commands->count;
 			MQTTAsync_unlock_mutex(mqttcommand_mutex);
 		}
-		if ((rc = Thread_wait_evt(send_evt, timeout)) != 0 && rc != ETIMEDOUT)
+		/* check the timeouts now, and wait until the next one is due or an event wakes us */
+		wait = MQTTAsync_checkTimeouts(timeout);
+		if ((rc = Thread_wait_evt(send_evt, wait)) != 0 && rc != ETIMEDOUT)
 			Log(LOG_ERROR, -1, "Error %d waiting for send event", rc);
 		timeout = 1000; /* 1 second for follow on waits */
-		MQTTAsync_checkTimeouts();
 	}
 	MQTTAsync_lock_mutex(mqttasync_mutex);
 	sendThread_state = STOPPING;
