@@ -4346,13 +4346,13 @@ foreach(SUFFIX -static "")
 endforeach()
 
 # Issue 1776: MQTTAsync_disconnect() completed late when messages were in flight. No broker is needed.
-set(ISSUE1776_NAMES "" disconnect-timeout disconnect-completes-on-puback)
+set(ISSUE1776_NAMES "" disconnect-timeout disconnect-completes-on-puback two-clients-staggered-deadlines)
 foreach(SUFFIX -static "")
 	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
 		add_executable(test_issue1776${SUFFIX} test_issue1776.c)
 		target_link_libraries(test_issue1776${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
 
-		foreach(TEST_NO 1 2)
+		foreach(TEST_NO 1 2 3)
 			list(GET ISSUE1776_NAMES ${TEST_NO} TEST_NAME)
 			add_test(
 				NAME test_issue1776-${TEST_NO}-${TEST_NAME}${SUFFIX}
