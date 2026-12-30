@@ -4344,3 +4344,21 @@ foreach(SUFFIX -static "")
 		endforeach()
 	endif()
 endforeach()
+
+# Issue 1777: MQTTAsync_connect() on an already-connected client is ignored without mutating options or callbacks. No broker is needed.
+foreach(SUFFIX -static "")
+	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+		add_executable(test_issue1777${SUFFIX} test_issue1777.c)
+		target_link_libraries(test_issue1777${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+
+		set(TEST_NO 0)
+		foreach(TEST_NAME mqtt311-ignored-while-connected mqtt5-ignored-while-connected mqtt311-accepted-after-disconnect mqtt5-accepted-after-disconnect)
+			math(EXPR TEST_NO "${TEST_NO} + 1")
+			add_test(
+				NAME test_issue1777-${TEST_NO}-${TEST_NAME}${SUFFIX}
+				COMMAND "test_issue1777${SUFFIX}" "--test_no" "${TEST_NO}"
+			)
+			set_tests_properties(test_issue1777-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 60)
+		endforeach()
+	endif()
+endforeach()

@@ -1394,6 +1394,7 @@ void MQTTAsync_writeComplete(SOCKET socket, int rc)
 static int MQTTAsync_processCommand(void)
 {
 	int rc = 0;
+	int skipped_connect = 0;
 	MQTTAsync_queuedCommand* command = NULL;
 	ListElement* cur_command = NULL;
 	List* ignored_clients = NULL;
@@ -1487,7 +1488,10 @@ static int MQTTAsync_processCommand(void)
 	if (command->command.type == CONNECT)
 	{
 		if (command->client->c->connect_state != NOT_IN_PROGRESS || command->client->c->connected)
+		{
 			rc = 0;
+			skipped_connect = 1;
+		}
 		else
 		{
 			const char* serverURI = command->client->serverURI;
@@ -1717,7 +1721,8 @@ static int MQTTAsync_processCommand(void)
 
 	if (command->command.type == CONNECT && rc != SOCKET_ERROR && rc != MQTTASYNC_PERSISTENCE_ERROR)
 	{
-		command->client->connect = command->command;
+		if (!skipped_connect)
+			command->client->connect = command->command;
 		MQTTAsync_freeCommand(command);
 	}
 	else if (command->command.type == DISCONNECT)

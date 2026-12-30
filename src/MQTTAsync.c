@@ -781,8 +781,10 @@ int MQTTAsync_connect(MQTTAsync handle, const MQTTAsync_connectOptions* options)
 	}
 
 	/* The send and receive threads use the connect data until a connect succeeds or fails, and the
-	 * SSL and proxy options are freed when they're replaced, so a second connect must not change it */
-	if (MQTTAsync_connectInProgress(m))
+	 * SSL and proxy options are freed when they're replaced, so a second connect must not change it.
+	 * A connect on an already-connected client is likewise ignored without changing callbacks or
+	 * options (#1777). */
+	if (m->c->connected || MQTTAsync_connectInProgress(m))
 	{
 		rc = MQTTASYNC_COMMAND_IGNORED;
 		goto exit;
