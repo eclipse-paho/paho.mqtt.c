@@ -245,6 +245,8 @@ void writeData(char** pptr, const void* data, int datalen);
 /** The longest string or binary field that a packet can carry: its 2-byte length can't describe more */
 #define MQTT_MAX_FIELD_LENGTH 65535
 
+int MQTTPacket_topicNameHasWildcard(const char* topic, int len);
+
 const char* MQTTPacket_name(int ptype);
 
 void* MQTTPacket_Factory(int MQTTVersion, networkHandles* net, int* error);

@@ -1394,6 +1394,7 @@ void MQTTAsync_writeComplete(SOCKET socket, int rc)
 static int MQTTAsync_processCommand(void)
 {
 	int rc = 0;
+	int command_handled = 0;
 	MQTTAsync_queuedCommand* command = NULL;
 	ListElement* cur_command = NULL;
 	List* ignored_clients = NULL;
@@ -1451,19 +1452,24 @@ static int MQTTAsync_processCommand(void)
 				command->command.details.pub.qos, command->client->c->MQTTVersion, command->command.type);*/
 		if (command->client->c->persistence)
 		{
-			if (command->not_restored)
+			char* key = NULL;
+
+			if (command->not_restored && command->key != NULL)
 			{
 				char* buffer = NULL;
 				int buflen = 0;
 
-				if ((rc = command->client->c->persistence->pget(command->client->c->phandle, command->key, &buffer, &buflen)) == 0
+				/* Keep the key the command was stored under.  A client can restore a command
+				 * persisted with another MQTT version's key prefix, and the record must be
+				 * removed by that key, not by one made from this client's version. */
+				key = command->key;
+				command->key = NULL;
+				if ((rc = command->client->c->persistence->pget(command->client->c->phandle, key, &buffer, &buflen)) == 0
 						&& (command->client->c->afterRead == NULL ||
 					(rc = command->client->c->afterRead(command->client->c->afterRead_context, &buffer, &buflen)) == 0))
 				{
-					int MQTTVersion = (strncmp(command->key, PERSISTENCE_V5_COMMAND_KEY, strlen(PERSISTENCE_V5_COMMAND_KEY)) == 0)
+					int MQTTVersion = (strncmp(key, PERSISTENCE_V5_COMMAND_KEY, strlen(PERSISTENCE_V5_COMMAND_KEY)) == 0)
 									? MQTTVERSION_5 : MQTTVERSION_3_1_1;
-					free(command->key);
-					command->key = NULL;
 					command = MQTTAsync_restoreCommand(buffer, buflen, MQTTVersion, command);
 				}
 				else
@@ -1475,7 +1481,17 @@ static int MQTTAsync_processCommand(void)
 					free(buffer);
 			}
 			if (command)
-				MQTTAsync_unpersistCommand(command);
+			{
+				if (key != NULL)
+				{
+					if ((rc = command->client->c->persistence->premove(command->client->c->phandle, key)) != 0)
+						Log(LOG_ERROR, 0, "Error %d removing command from persistence", rc);
+				}
+				else
+					MQTTAsync_unpersistCommand(command); /* no saved key: derive it from the sequence number */
+			}
+			if (key)
+				free(key);
 		}
 #endif
 	}
@@ -1483,6 +1499,42 @@ static int MQTTAsync_processCommand(void)
 
 	if (!command)
 		goto exit; /* nothing to do */
+
+	if (command->command.type == PUBLISH && command->command.details.pub.destinationName != NULL &&
+			MQTTPacket_topicNameHasWildcard(command->command.details.pub.destinationName,
+					(int)strlen(command->command.details.pub.destinationName)))
+	{
+		/* A publish command persisted by an earlier version could have a wildcard topic name.
+		 * MQTT-4.7.1-1 forbids it, and MQTTPacket_send_publish would fail on it, disconnecting
+		 * the client and retrying the same message on every reconnect.  Its persisted record has
+		 * been removed above, so discard it and leave the connection alone. */
+		Log(LOG_ERROR, -1, "Discarding a publish command with a wildcard topic name for client %s",
+				command->client->c->clientID);
+		rc = MQTTASYNC_BAD_STRUCTURE;
+		if (command->command.onFailure)
+		{
+			MQTTAsync_failureData data;
+
+			data.token = command->command.token;
+			data.code = rc;
+			data.message = NULL;
+			(*(command->command.onFailure))(command->command.context, &data);
+		}
+		else if (command->command.onFailure5)
+		{
+			MQTTAsync_failureData5 data = MQTTAsync_failureData5_initializer;
+
+			data.token = command->command.token;
+			data.code = rc;
+			data.message = NULL;
+			data.packet_type = PUBLISH;
+			(*(command->command.onFailure5))(command->command.context, &data);
+		}
+		MQTTAsync_freeCommand(command);
+		command = NULL;
+		command_handled = 1;
+		goto exit;
+	}
 
 	if (command->command.type == CONNECT)
 	{
@@ -1799,7 +1851,7 @@ static int MQTTAsync_processCommand(void)
 
 exit:
 	MQTTAsync_unlock_mutex(mqttasync_mutex);
-	rc = (command != NULL);
+	rc = (command != NULL || command_handled);
 	FUNC_EXIT_RC(rc);
 	return rc;
 }

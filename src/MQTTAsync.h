@@ -164,7 +164,8 @@
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
  * and version number, or a string or binary field, such as a topic, client ID, user name,
- * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
+ * password, will payload or property value, is longer than the 65535 bytes that MQTT allows,
+ * or a publish topic name contains the wildcard characters '+' or '#'.
  */
 #define MQTTASYNC_BAD_STRUCTURE -8
 /**
@@ -1632,7 +1633,8 @@ LIBMQTT_API int MQTTAsync_unsubscribeMany(MQTTAsync handle, int count, char* con
   * (see ::MQTTAsync_onSuccess() and ::MQTTAsync_deliveryComplete()).
   * @param handle A valid client handle from a successful call to
   * MQTTAsync_create().
-  * @param destinationName The topic associated with this message.
+  * @param destinationName The topic associated with this message. It must not contain the
+  * wildcard characters '+' or '#'; MQTTASYNC_BAD_STRUCTURE is returned if it does.
   * @param payloadlen The length of the payload in bytes. It can be 0, for an empty message.
   * @param payload A pointer to the byte array payload of the message. It can be NULL if
   * payloadlen is 0.
@@ -1657,7 +1659,8 @@ LIBMQTT_API int MQTTAsync_send(MQTTAsync handle, const char* destinationName, in
   * (see ::MQTTAsync_onSuccess() and ::MQTTAsync_deliveryComplete()).
   * @param handle A valid client handle from a successful call to
   * MQTTAsync_create().
-  * @param destinationName The topic associated with this message.
+  * @param destinationName The topic associated with this message. It must not contain the
+  * wildcard characters '+' or '#'; MQTTASYNC_BAD_STRUCTURE is returned if it does.
   * @param msg A pointer to a valid MQTTAsync_message structure containing
   * the payload and attributes of the message to be published. The payload
   * is checked as for MQTTAsync_send().

@@ -29,6 +29,12 @@
  * Test 2: an MQTT 5 PUBLISH whose properties are malformed, after the topic
  * Test 3: an MQTT 5 SUBACK with properties but no reason codes
  * Test 4: an MQTT 5 UNSUBACK with properties but no reason codes
+ * Test 5: an MQTT 3.1.1 PUBLISH whose topic name contains '+'
+ * Test 6: an MQTT 3.1.1 PUBLISH whose topic name contains '#'
+ * Test 7: an MQTT 5 PUBLISH whose topic name contains '+'
+ * Test 8: an MQTT 5 PUBLISH whose topic name contains '#'
+ * The PUBLISH topic names of tests 5 to 8 break MQTT-3.3.2-2 / MQTT-4.7.1-1: the
+ * wildcards can be used in subscription topic filters, but not in a PUBLISH.
  * The packets are passed to the deserialization functions directly, so the test
  * is built with the static library. Without PAHO_HIGH_PERFORMANCE, the library's
  * heap tracking shows any memory left allocated. With it, the error paths are
@@ -237,11 +243,49 @@ int test4(struct Options options)
 		MQTTVERSION_5, 0xb0, data, sizeof(data));
 }
 
+int test5(struct Options options)
+{
+	/* the topic "sensor/+/temp" */
+	static const unsigned char data[] = {0x00, 0x0d, 's', 'e', 'n', 's', 'o', 'r', '/', '+', '/',
+		't', 'e', 'm', 'p'};
+
+	return run_test("test_malformed_packets-5 - MQTT 3.1.1 PUBLISH topic with '+'", MQTTPacket_publish,
+		MQTTVERSION_3_1_1, 0x30, data, sizeof(data));
+}
+
+int test6(struct Options options)
+{
+	/* the topic "sensor/#" */
+	static const unsigned char data[] = {0x00, 0x08, 's', 'e', 'n', 's', 'o', 'r', '/', '#'};
+
+	return run_test("test_malformed_packets-6 - MQTT 3.1.1 PUBLISH topic with '#'", MQTTPacket_publish,
+		MQTTVERSION_3_1_1, 0x30, data, sizeof(data));
+}
+
+int test7(struct Options options)
+{
+	/* the topic "sensor/+/temp", and no properties */
+	static const unsigned char data[] = {0x00, 0x0d, 's', 'e', 'n', 's', 'o', 'r', '/', '+', '/',
+		't', 'e', 'm', 'p', 0x00};
+
+	return run_test("test_malformed_packets-7 - MQTT 5 PUBLISH topic with '+'", MQTTPacket_publish,
+		MQTTVERSION_5, 0x30, data, sizeof(data));
+}
+
+int test8(struct Options options)
+{
+	/* the topic "sensor/#", and no properties */
+	static const unsigned char data[] = {0x00, 0x08, 's', 'e', 'n', 's', 'o', 'r', '/', '#', 0x00};
+
+	return run_test("test_malformed_packets-8 - MQTT 5 PUBLISH topic with '#'", MQTTPacket_publish,
+		MQTTVERSION_5, 0x30, data, sizeof(data));
+}
+
 
 int main(int argc, char** argv)
 {
 	int rc = 0;
-	int (*test_funcs[])(struct Options) = {NULL, test1, test2, test3, test4};
+	int (*test_funcs[])(struct Options) = {NULL, test1, test2, test3, test4, test5, test6, test7, test8};
 	MQTTClient c = NULL;
 	int i;
 

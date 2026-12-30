@@ -1344,8 +1344,108 @@ static void test_property_lengths(void)
 }
 
 
+/* ---------------------------------------------------------------------- */
+/* PUBLISH topic names: wildcards are rejected, an empty MQTT 5 topic    */
+/* name (topic alias) is accepted                                          */
+/* ---------------------------------------------------------------------- */
+
+/* the size of the library's heap, or 0 when it isn't tracked */
+static size_t publish_heap_size(void)
+{
+#if !defined(HIGH_PERFORMANCE)
+	return Heap_get_info()->current_size;
+#else
+	return 0;
+#endif
+}
+
+static void test_publish_topic_names(void)
+{
+	/* PUBLISH QoS 0 to "sensor/temp" */
+	static const unsigned char plain[] = {0x00, 0x0b, 's', 'e', 'n', 's', 'o', 'r', '/',
+		't', 'e', 'm', 'p'};
+	/* PUBLISH QoS 0 to "sensor/+/temp" */
+	static const unsigned char plus[] = {0x00, 0x0d, 's', 'e', 'n', 's', 'o', 'r', '/', '+', '/',
+		't', 'e', 'm', 'p'};
+	/* PUBLISH QoS 0 to "sensor/#" */
+	static const unsigned char hash[] = {0x00, 0x08, 's', 'e', 'n', 's', 'o', 'r', '/', '#'};
+	/* MQTT 5 PUBLISH with a zero-length topic name and Topic Alias 1 */
+	static const unsigned char alias[] = {0x00, 0x00, 0x03, 0x23, 0x00, 0x01};
+	Publish* pub;
+	size_t before;
+
+	TEST_EXPECT("a topic name without a wildcard is valid",
+			MQTTPacket_topicNameHasWildcard("sensor/temp", 11) == 0);
+	TEST_EXPECT("a topic name with '+' is not valid",
+			MQTTPacket_topicNameHasWildcard("sensor/+/temp", 13) == 1);
+	TEST_EXPECT("a topic name with '#' is not valid",
+			MQTTPacket_topicNameHasWildcard("sensor/#", 8) == 1);
+	TEST_EXPECT("an empty topic name is not a wildcard",
+			MQTTPacket_topicNameHasWildcard("", 0) == 0);
+
+	before = publish_heap_size();
+	pub = MQTTPacket_publish(MQTTVERSION_3_1_1, 0x30, (char*)plain, sizeof(plain));
+	TEST_EXPECT("MQTTPacket_publish accepts a plain topic name",
+			pub != NULL && pub->topiclen == 11 && strcmp(pub->topic, "sensor/temp") == 0);
+	if (pub)
+		MQTTPacket_freePublish(pub);
+
+	pub = MQTTPacket_publish(MQTTVERSION_5, 0x30, (char*)alias, sizeof(alias));
+	TEST_EXPECT("MQTTPacket_publish accepts an MQTT 5 zero-length topic name with a topic alias",
+			pub != NULL && pub->topiclen == 0 && pub->topic[0] == '\0' && pub->properties.count == 1);
+	if (pub)
+		MQTTPacket_freePublish(pub);
+
+	{
+		/* a multibyte UTF-8 topic name whose payload contains '+', '#' and a NUL */
+		static const unsigned char boundary[] = {0x00, 0x0d, 's', 'e', 'n', 's', 'o', 'r', 's', '/',
+			'c', 'a', 'f', 0xc3, 0xa9, '+', '#', 0x00, 0xc3, 0xa9};
+		static const unsigned char boundary_payload[] = {'+', '#', 0x00, 0xc3, 0xa9};
+
+		pub = MQTTPacket_publish(MQTTVERSION_3_1_1, 0x30, (char*)boundary, sizeof(boundary));
+		TEST_EXPECT("MQTTPacket_publish accepts a UTF-8 topic name with wildcards only in the payload",
+				pub != NULL && pub->topiclen == 13 && strcmp(pub->topic, "sensors/caf\xc3\xa9") == 0 &&
+				pub->payloadlen == 5 && memcmp(pub->payload, boundary_payload, sizeof(boundary_payload)) == 0);
+		if (pub)
+			MQTTPacket_freePublish(pub);
+	}
+
+	pub = MQTTPacket_publish(MQTTVERSION_3_1_1, 0x30, (char*)plus, sizeof(plus));
+	TEST_EXPECT("MQTTPacket_publish rejects an MQTT 3.1.1 topic name with '+'", pub == NULL);
+	if (pub)
+		MQTTPacket_freePublish(pub);
+
+	pub = MQTTPacket_publish(MQTTVERSION_3_1_1, 0x30, (char*)hash, sizeof(hash));
+	TEST_EXPECT("MQTTPacket_publish rejects an MQTT 3.1.1 topic name with '#'", pub == NULL);
+	if (pub)
+		MQTTPacket_freePublish(pub);
+
+	{
+		/* the MQTT 5 variants also have a zero property length after the topic */
+		unsigned char v5plus[sizeof(plus) + 1];
+		unsigned char v5hash[sizeof(hash) + 1];
+
+		memcpy(v5plus, plus, sizeof(plus));
+		v5plus[sizeof(plus)] = 0x00;
+		pub = MQTTPacket_publish(MQTTVERSION_5, 0x30, (char*)v5plus, sizeof(v5plus));
+		TEST_EXPECT("MQTTPacket_publish rejects an MQTT 5 topic name with '+'", pub == NULL);
+		if (pub)
+			MQTTPacket_freePublish(pub);
+
+		memcpy(v5hash, hash, sizeof(hash));
+		v5hash[sizeof(hash)] = 0x00;
+		pub = MQTTPacket_publish(MQTTVERSION_5, 0x30, (char*)v5hash, sizeof(v5hash));
+		TEST_EXPECT("MQTTPacket_publish rejects an MQTT 5 topic name with '#'", pub == NULL);
+		if (pub)
+			MQTTPacket_freePublish(pub);
+	}
+	TEST_EXPECT("the rejected topic names left nothing allocated",
+			publish_heap_size() == before);
+}
+
+
 #if !defined(_WIN32)
-#define SERIALIZER_CASES 7
+#define SERIALIZER_CASES 11
 static int pairs[SERIALIZER_CASES][2];
 static int pair_count = 0;
 
@@ -1371,14 +1471,26 @@ static int new_pair(void)
 
 
 /* how many bytes a serializer wrote to the newest socket pair */
-static ssize_t bytes_sent(void)
+/* how many bytes a serializer wrote to the newest socket pair, copied to out
+ * if it is not NULL and they fit */
+static ssize_t bytes_sent_into(char* out, size_t outsize)
 {
 	char buf[1024];
 	ssize_t total = 0, got;
 
 	while ((got = read(pairs[pair_count - 1][1], buf, sizeof(buf))) > 0)
+	{
+		if (out != NULL && total + got <= (ssize_t)outsize)
+			memcpy(out + total, buf, (size_t)got);
 		total += got;
+	}
 	return total;
+}
+
+/* how many bytes a serializer wrote to the newest socket pair */
+static ssize_t bytes_sent(void)
+{
+	return bytes_sent_into(NULL, 0);
 }
 
 
@@ -1386,6 +1498,8 @@ static void test_serializer_lengths(void)
 {
 	char* topic = malloc(MQTT_MAX_FIELD_LENGTH + 2);
 	char shorttopic[] = "issue1746";
+	char wildcard_plus[] = "sensor/+/temp";
+	char wildcard_hash[] = "sensor/#";
 	Clients client;
 	Publish pub;
 	List* topics = NULL;
@@ -1433,6 +1547,62 @@ static void test_serializer_lengths(void)
 	TEST_EXPECT("MQTTPacket_send_publish sends a topic of 65535 bytes",
 			rc == TCPSOCKET_COMPLETE && bytes_sent() == 1 + 3 + 2 + MQTT_MAX_FIELD_LENGTH);
 	topic[MQTT_MAX_FIELD_LENGTH] = 'a';
+
+	/* MQTT-4.7.1-1: a PUBLISH topic name must not contain a wildcard */
+	pub.topic = wildcard_plus;
+	pub.MQTTVersion = MQTTVERSION_3_1_1;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1677");
+	TEST_EXPECT("MQTTPacket_send_publish refuses an MQTT 3.1.1 topic with '+'",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	pub.topic = wildcard_hash;
+	pub.MQTTVersion = MQTTVERSION_3_1_1;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1677");
+	TEST_EXPECT("MQTTPacket_send_publish refuses an MQTT 3.1.1 topic with '#'",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	pub.topic = wildcard_plus;
+	pub.MQTTVersion = MQTTVERSION_5;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1677");
+	TEST_EXPECT("MQTTPacket_send_publish refuses an MQTT 5 topic with '+'",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	pub.topic = wildcard_hash;
+	pub.MQTTVersion = MQTTVERSION_5;
+	client.net.socket = new_pair();
+	rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1677");
+	TEST_EXPECT("MQTTPacket_send_publish refuses an MQTT 5 topic with '#'",
+			rc == SOCKET_ERROR && bytes_sent() == 0);
+
+	/* an empty MQTT 5 topic name with Topic Alias 1: a QoS 0 PUBLISH of 8 bytes */
+	{
+		MQTTProperty alias_prop;
+		MQTTProperties alias_props = MQTTProperties_initializer;
+		static const unsigned char alias_packet[] = {0x30, 0x06, 0x00, 0x00, 0x03, 0x23, 0x00, 0x01};
+		char sent[8];
+
+		memset(&alias_prop, 0, sizeof(alias_prop));
+		alias_prop.identifier = MQTTPROPERTY_CODE_TOPIC_ALIAS;
+		alias_prop.value.integer2 = 1;
+		alias_props.array = &alias_prop;
+		alias_props.count = alias_props.max_count = 1;
+		alias_props.length = 1 + 2; /* property identifier and two byte integer */
+
+		pub.topic = "";
+		pub.MQTTVersion = MQTTVERSION_5;
+		pub.properties = alias_props;
+		client.net.socket = new_pair();
+		rc = MQTTPacket_send_publish(&pub, 0, 0, 0, &client.net, "issue1677");
+		TEST_EXPECT("MQTTPacket_send_publish sends an empty MQTT 5 topic name with Topic Alias 1",
+				rc == TCPSOCKET_COMPLETE &&
+				bytes_sent_into(sent, sizeof(sent)) == (ssize_t)sizeof(alias_packet) &&
+				memcmp(sent, alias_packet, sizeof(alias_packet)) == 0);
+		memset(&pub.properties, 0, sizeof(pub.properties));
+	}
+	pub.MQTTVersion = MQTTVERSION_3_1_1;
 
 	topics = ListInitialize();
 	qoss = ListInitialize();
@@ -1483,6 +1653,7 @@ int main(int argc, char** argv)
 	test_utf8();
 	test_mqtt_properties();
 	test_property_lengths();
+	test_publish_topic_names();
 #if !defined(_WIN32)
 	test_serializer_lengths();
 #endif

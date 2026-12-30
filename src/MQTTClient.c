@@ -2462,6 +2462,8 @@ MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topicName, int p
 		rc = MQTTCLIENT_BAD_UTF8_STRING;
 	else if (strlen(topicName) > MQTT_MAX_FIELD_LENGTH)
 		rc = MQTTCLIENT_BAD_STRUCTURE;
+	else if (MQTTPacket_topicNameHasWildcard(topicName, (int)strlen(topicName)))
+		rc = MQTTCLIENT_BAD_STRUCTURE;
 	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(properties))
 		rc = MQTTCLIENT_BAD_STRUCTURE;
 

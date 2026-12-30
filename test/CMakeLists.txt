@@ -3883,6 +3883,26 @@ if(PAHO_BUILD_STATIC)
 		NAME test_malformed_packets-4-unsuback-no-reason-codes-static
 		COMMAND "test_malformed_packets-static" "--test_no" "4"
 	)
+
+	add_test(
+		NAME test_malformed_packets-5-publish-topic-plus-static
+		COMMAND "test_malformed_packets-static" "--test_no" "5"
+	)
+
+	add_test(
+		NAME test_malformed_packets-6-publish-topic-hash-static
+		COMMAND "test_malformed_packets-static" "--test_no" "6"
+	)
+
+	add_test(
+		NAME test_malformed_packets-7-publish-mqtt5-topic-plus-static
+		COMMAND "test_malformed_packets-static" "--test_no" "7"
+	)
+
+	add_test(
+		NAME test_malformed_packets-8-publish-mqtt5-topic-hash-static
+		COMMAND "test_malformed_packets-static" "--test_no" "8"
+	)
 endif()
 
 # Packets which the client does not expect from a server. The test is built for
@@ -4302,6 +4322,39 @@ foreach(SUFFIX -static "")
 				)
 				set_tests_properties(test_issue1746${API}-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 60)
 			endforeach()
+		endforeach()
+	endif()
+endforeach()
+
+# Issue 1677: PUBLISH topic names containing a wildcard character are refused, by
+# MQTTAsync and MQTTClient.  Each test uses a client ID and topic unique to its
+# process, so the static and shared variants can run at the same time.
+set(ISSUE1677_NAMES "" mqtt5-requests mqtt311-requests restored-mqtt5 restored-mqtt311 restored-cross-version)
+foreach(SUFFIX -static "")
+	if((SUFFIX STREQUAL "-static" AND PAHO_BUILD_STATIC) OR (SUFFIX STREQUAL "" AND PAHO_BUILD_SHARED))
+		add_executable(test_issue1677${SUFFIX} test_issue1677.c mem_persistence.c)
+		target_link_libraries(test_issue1677${SUFFIX} paho-mqtt3a${SUFFIX} ${LIBS_SYSTEM})
+		add_executable(test_issue1677_sync${SUFFIX} test_issue1677_sync.c)
+		target_link_libraries(test_issue1677_sync${SUFFIX} paho-mqtt3c${SUFFIX} ${LIBS_SYSTEM})
+
+		foreach(API "" _sync)
+			foreach(TEST_NO 1 2)
+				list(GET ISSUE1677_NAMES ${TEST_NO} TEST_NAME)
+				add_test(
+					NAME test_issue1677${API}-${TEST_NO}-${TEST_NAME}${SUFFIX}
+					COMMAND "test_issue1677${API}${SUFFIX}" "--test_no" "${TEST_NO}" "--connection" ${MQTT_TEST_BROKER}
+				)
+				set_tests_properties(test_issue1677${API}-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 60)
+			endforeach()
+		endforeach()
+
+		foreach(TEST_NO 3 4 5)
+			list(GET ISSUE1677_NAMES ${TEST_NO} TEST_NAME)
+			add_test(
+				NAME test_issue1677-${TEST_NO}-${TEST_NAME}${SUFFIX}
+				COMMAND "test_issue1677${SUFFIX}" "--test_no" "${TEST_NO}" "--connection" ${MQTT_TEST_BROKER}
+			)
+			set_tests_properties(test_issue1677-${TEST_NO}-${TEST_NAME}${SUFFIX} PROPERTIES TIMEOUT 60)
 		endforeach()
 	endif()
 endforeach()

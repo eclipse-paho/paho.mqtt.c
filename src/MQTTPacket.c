@@ -564,6 +564,22 @@ exit:
 
 
 /**
+ * Checks whether a PUBLISH topic name contains a wildcard character.
+ * The wildcard characters can be used in subscription topic filters, but MUST NOT
+ * be used within a PUBLISH topic name (MQTT-3.3.2-2, MQTT-4.7.1-1).  A zero-length
+ * topic name is allowed here, as an MQTT 5 PUBLISH can use one with a topic alias.
+ * @param topic the topic name
+ * @param len the length of the topic name in bytes
+ * @return 1 if the topic name contains '+' or '#', 0 otherwise
+ */
+int MQTTPacket_topicNameHasWildcard(const char* topic, int len)
+{
+	return (len > 0 && (memchr(topic, '+', (size_t)len) != NULL ||
+			memchr(topic, '#', (size_t)len) != NULL));
+}
+
+
+/**
  * Function used in the new packets table to create publish packets.
  * @param MQTTVersion
  * @param aHeader the MQTT header byte
@@ -585,6 +601,16 @@ void* MQTTPacket_publish(int MQTTVersion, unsigned char aHeader, char* data, siz
 	pack->header.byte = aHeader;
 	if ((pack->topic = readUTFlen(&curdata, enddata, &pack->topiclen)) == NULL) /* Topic name on which to publish */
 	{
+		free(pack);
+		pack = NULL;
+		goto exit;
+	}
+	if (MQTTPacket_topicNameHasWildcard(pack->topic, pack->topiclen))
+	{
+		/* MQTT-4.7.1-1: wildcards can be used in subscription topic filters,
+		   but must not be used within a PUBLISH topic name */
+		Log(LOG_ERROR, -1, "PUBLISH topic name contains a wildcard character");
+		free(pack->topic);
 		free(pack);
 		pack = NULL;
 		goto exit;
@@ -926,6 +952,13 @@ int MQTTPacket_send_publish(Publish* pack, int dup, int qos, int retained, netwo
 		(pack->MQTTVersion >= 5 && !MQTTProperties_lengthsValid(&pack->properties)))
 	{
 		Log(LOG_ERROR, -1, "A publish field is longer than %d bytes", MQTT_MAX_FIELD_LENGTH);
+		goto exit;
+	}
+	/* MQTT-4.7.1-1: wildcards can be used in subscription topic filters,
+	   but must not be used within a PUBLISH topic name */
+	if (MQTTPacket_topicNameHasWildcard(pack->topic, (int)strlen(pack->topic)))
+	{
+		Log(LOG_ERROR, -1, "A publish topic name contains a wildcard character");
 		goto exit;
 	}
 	topiclen = malloc(2);
