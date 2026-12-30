@@ -490,7 +490,7 @@ int test2(struct Options options)
 	rc = disconnect(c);
 	assert("good rc from disconnect", rc == MQTTASYNC_SUCCESS, "rc was %d\n", rc);
 
-	/* the disconnect timeout is checked every 3 seconds, so the callback can be that late */
+	/* allow a margin beyond the disconnect timeout for the callback */
 	wait_for_disconnect_callback(DISCONNECT_TIMEOUT + 5000);
 	MySleep(500); /* allow time for any other callbacks */
 	assert("disconnect onSuccess called", results.disconnect_success == 1,
