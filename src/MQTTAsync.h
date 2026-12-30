@@ -212,9 +212,9 @@
 #define MQTTASYNC_0_LEN_WILL_TOPIC -17
 /*
  * Return code: connect or disconnect command ignored because there is already a connect or disconnect
- * command at the head of the list waiting to be processed, or a connect ignored because a connect is
- * in progress. Use the onSuccess/onFailure callbacks to wait for the previous connect or disconnect
- * command to be complete.
+ * command at the head of the list waiting to be processed, or a connect ignored because the client is
+ * already connected or a connect is in progress. Use the onSuccess/onFailure callbacks to wait for the
+ * previous connect or disconnect command to be complete.
  */
 #define MQTTASYNC_COMMAND_IGNORED -18
  /*
@@ -1453,9 +1453,10 @@ NULL, NULL, NULL, NULL, 0, NULL, MQTTVERSION_5, 0, 1, 60, {0, NULL}, 1, NULL, NU
   * @param options A pointer to a valid MQTTAsync_connectOptions
   * structure.
   * @return ::MQTTASYNC_SUCCESS if the client connect request was accepted.
-  * ::MQTTASYNC_COMMAND_IGNORED if a connect is already in progress, from when it is
-  * accepted until its onSuccess or onFailure callback is called, in which case the
-  * options of this call are not used. A connect can be made from those callbacks.
+  * ::MQTTASYNC_COMMAND_IGNORED if the client is already connected or a connect is
+  * already in progress, in which case the options of this call are not used and
+  * neither onSuccess nor onFailure is called. A connect can be made from the
+  * onFailure or onFailure5 callback.
   * If the client was unable to connect to the server, an error code is
   * returned via the onFailure callback, if set.
   * Error codes greater than 0 are returned by the MQTT protocol:<br><br>
