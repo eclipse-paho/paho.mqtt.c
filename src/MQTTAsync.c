@@ -1389,6 +1389,8 @@ static int MQTTAsync_send1(MQTTAsync handle, const char* destinationName, int pa
 		rc = MQTTASYNC_BAD_UTF8_STRING;
 	else if (strlen(destinationName) > MQTT_MAX_FIELD_LENGTH)
 		rc = MQTTASYNC_BAD_STRUCTURE;
+	else if (MQTTPacket_topicNameHasWildcard(destinationName, (int)strlen(destinationName)))
+		rc = MQTTASYNC_BAD_STRUCTURE;
 	else if (m->c->MQTTVersion >= MQTTVERSION_5 && !MQTTProperties_lengthsValid(props))
 		rc = MQTTASYNC_BAD_STRUCTURE;
 	else if (qos < 0 || qos > 2)

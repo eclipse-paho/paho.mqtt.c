@@ -177,7 +177,8 @@
 /**
  * Return code: A structure parameter does not have the correct eyecatcher
  * and version number, or a string or binary field, such as a topic, client ID, user name,
- * password, will payload or property value, is longer than the 65535 bytes that MQTT allows.
+ * password, will payload or property value, is longer than the 65535 bytes that MQTT allows,
+ * or a publish topic name contains the wildcard characters '+' or '#'.
  */
 #define MQTTCLIENT_BAD_STRUCTURE -8
 /**
@@ -1240,7 +1241,8 @@ LIBMQTT_API MQTTResponse MQTTClient_unsubscribeMany5(MQTTClient handle, int coun
   * ::MQTTClient_waitForCompletion and MQTTClient_deliveryComplete()).
   * @param handle A valid client handle from a successful call to
   * MQTTClient_create().
-  * @param topicName The topic associated with this message.
+  * @param topicName The topic associated with this message. It must not contain the
+  * wildcard characters '+' or '#'; MQTTCLIENT_BAD_STRUCTURE is returned if it does.
   * @param payloadlen The length of the payload in bytes.
   * @param payload A pointer to the byte array payload of the message.
   * @param qos The @ref qos of the message.
@@ -1264,7 +1266,8 @@ LIBMQTT_API int MQTTClient_publish(MQTTClient handle, const char* topicName, int
   * ::MQTTClient_waitForCompletion and MQTTClient_deliveryComplete()).
   * @param handle A valid client handle from a successful call to
   * MQTTClient_create().
-  * @param topicName The topic associated with this message.
+  * @param topicName The topic associated with this message. It must not contain the
+  * wildcard characters '+' or '#'; MQTTCLIENT_BAD_STRUCTURE is returned if it does.
   * @param payloadlen The length of the payload in bytes.
   * @param payload A pointer to the byte array payload of the message.
   * @param qos The @ref qos of the message.
@@ -1287,7 +1290,8 @@ LIBMQTT_API MQTTResponse MQTTClient_publish5(MQTTClient handle, const char* topi
   * ::MQTTClient_waitForCompletion and MQTTClient_deliveryComplete()).
   * @param handle A valid client handle from a successful call to
   * MQTTClient_create().
-  * @param topicName The topic associated with this message.
+  * @param topicName The topic associated with this message. It must not contain the
+  * wildcard characters '+' or '#'; MQTTCLIENT_BAD_STRUCTURE is returned if it does.
   * @param msg A pointer to a valid MQTTClient_message structure containing
   * the payload and attributes of the message to be published.
   * @param dt A pointer to an ::MQTTClient_deliveryToken. This is populated
@@ -1310,7 +1314,8 @@ LIBMQTT_API int MQTTClient_publishMessage(MQTTClient handle, const char* topicNa
   * ::MQTTClient_waitForCompletion and MQTTClient_deliveryComplete()).
   * @param handle A valid client handle from a successful call to
   * MQTTClient_create().
-  * @param topicName The topic associated with this message.
+  * @param topicName The topic associated with this message. It must not contain the
+  * wildcard characters '+' or '#'; MQTTCLIENT_BAD_STRUCTURE is returned if it does.
   * @param msg A pointer to a valid MQTTClient_message structure containing
   * the payload and attributes of the message to be published.
   * @param dt A pointer to an ::MQTTClient_deliveryToken. This is populated
